@@ -18,6 +18,7 @@ from pathlib import Path
 
 from clarita import tablas
 from clarita.config import ConfigError, cargar
+from clarita.pedidos import PedidoError as _PedidoError
 
 
 def _fecha(s: str) -> date:
@@ -97,6 +98,24 @@ def construir_parser() -> argparse.ArgumentParser:
     f.add_argument("--sin-mail", action="store_true")
     f.add_argument("-y", "--si", action="store_true", help="no pedir confirmación")
 
+    r = sub.add_parser("resumen", help="cuánto facturaste entre dos fechas, en total y por cliente")
+    r.add_argument("--desde", type=_fecha, help="por defecto, el 1° del mes")
+    r.add_argument("--hasta", type=_fecha, help="por defecto, hoy")
+    r.add_argument("--cliente", help="nombre, documento o #id")
+
+    pd = sub.add_parser("pedir", help="pide una factura: te llega un código por mail para confirmarla")
+    pd.add_argument("cliente")
+    pd.add_argument("monto")
+    pd.add_argument("--detalle")
+    pd.add_argument("--desde", type=_fecha)
+    pd.add_argument("--hasta", type=_fecha)
+    cf = sub.add_parser("confirmar", help="confirma un pedido con el código del mail y emite la factura")
+    cf.add_argument("pedido", type=int)
+    cf.add_argument("--codigo", help="si no lo ponés, te lo pide (así no queda en el historial)")
+    cn = sub.add_parser("cancelar", help="cancela un pedido pendiente")
+    cn.add_argument("pedido", type=int)
+    sub.add_parser("pedidos", help="lista los últimos pedidos")
+
     sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
 
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
@@ -108,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     try:
         return _ejecutar(args)
-    except (ConfigError, ValueError, LookupError) as exc:
+    except (ConfigError, ValueError, LookupError, _PedidoError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # errores de ARCA, red, etc.
@@ -147,6 +166,39 @@ def _ejecutar(args) -> int:
         elif args.accion == "borrar":
             db.borrar_cliente(args.id)
             print(f"Cliente #{args.id} borrado.")
+        return 0
+
+    if args.comando == "resumen":
+        hoy = date.today()
+        desde, hasta = args.desde or hoy.replace(day=1), args.hasta or hoy
+        cid = db.buscar_cliente(args.cliente).id if args.cliente else None
+        res = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cid)
+        print(f"Facturado del {desde:%d/%m/%Y} al {hasta:%d/%m/%Y} [{cfg.ambiente}]")
+        for f in res["por_cliente"]:
+            print(f"  {f['cliente']:<32} {f['cantidad']:>3} fact.   $ {f['total']:>14,.2f}")
+        print(f"TOTAL: {res['cantidad']} facturas   $ {res['total']:,.2f}")
+        return 0
+
+    if args.comando in ("pedir", "confirmar", "cancelar", "pedidos"):
+        from clarita import pedidos
+
+        if args.comando == "pedir":
+            pid = pedidos.pedir(cfg, db, args.cliente, args.monto, args.detalle, args.desde, args.hasta)
+            print(f"Pedido #{pid} creado. Te mandé un código por mail; confirmalo con:  python -m clarita confirmar {pid}")
+        elif args.comando == "cancelar":
+            pedidos.cancelar(db, args.pedido)
+            print(f"Pedido #{args.pedido} cancelado.")
+        elif args.comando == "pedidos":
+            for p in db.pedidos():
+                print(f"#{p['id']:<4} {p['estado']:<10} {p['cliente']:<28} $ {float(p['importe']):>12,.2f}")
+        else:
+            import getpass
+
+            from clarita.facturador import Facturador
+
+            codigo = args.codigo or getpass.getpass("Código del mail: ")
+            r = pedidos.confirmar(cfg, db, Facturador(cfg, db), args.pedido, codigo)
+            print(f"Factura C {cfg.emisor.punto_venta:05d}-{r.numero:08d} autorizada. CAE {r.cae}\nPDF: {r.pdf}")
         return 0
 
     if args.comando == "facturas":

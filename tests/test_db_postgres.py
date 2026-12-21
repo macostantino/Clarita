@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(not URL, reason="sin TEST_DATABASE_URL")
 @pytest.fixture
 def pg():
     db = DB(URL)
-    db.con.execute("TRUNCATE facturas, clientes RESTART IDENTITY CASCADE")
+    db.con.execute("TRUNCATE pedidos, facturas, clientes RESTART IDENTITY CASCADE")
     yield db
     db.cerrar()
 
@@ -51,3 +51,16 @@ def test_migracion_desde_sqlite(pg):
     assert copiar(lite, pg) == (1, 1)
     assert copiar(lite, pg) == (0, 0)  # repetir no duplica
     assert pg.agregar_cliente("Nuevo", 99, 0, 5).id == 2  # la secuencia sigue
+
+
+def test_resumen_y_pedidos(pg):
+    from decimal import Decimal
+
+    a = pg.agregar_cliente("Ana", 96, 1, 5)
+    _factura(pg, a.id, numero=1)
+    r = pg.resumen("2026-12-01", "2026-12-31", "homologacion")
+    assert r["total"] == Decimal("150000.50") and r["por_cliente"][0]["cliente"] == "Ana"
+    pid = pg.crear_pedido(a.id, 1000, "x")
+    assert pg.pasar_estado(pid, "pendiente", "confirmado") is True
+    assert pg.pasar_estado(pid, "pendiente", "confirmado") is False  # solo uno gana
+    assert pg.emitido_hoy("2026-12-21", "homologacion")[0] == 2  # 1 factura + 1 pedido confirmado

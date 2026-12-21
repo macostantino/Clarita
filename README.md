@@ -98,6 +98,20 @@ python -m clarita facturas                          # últimas facturas emitidas
 - Para servicios, el período facturado es por defecto del 1° del mes a hoy, y el vencimiento de pago es hoy + `dias_vto_pago`.
 - El PDF queda en `facturas/`.
 
+## 4 bis. Resúmenes y pedidos con confirmación por código
+
+```bash
+python -m clarita resumen                                   # del 1° del mes a hoy
+python -m clarita resumen --desde 01/11/2026 --hasta 30/11/2026
+python -m clarita resumen --cliente acme --desde 01/01/2026   # un cliente en particular
+
+python -m clarita pedir acme 250000 --detalle "Consultoría"  # te llega un código por mail
+python -m clarita confirmar 7                                # pide el código y recién ahí emite
+python -m clarita pedidos                                    # estado de los pedidos
+```
+
+El código es de 6 dígitos, vale solo para ese pedido (cliente e importe), vence a los 10 minutos, sirve una vez y se anula tras 3 errores. Los topes (monto por factura, facturas e importe por día) están en `[seguridad]` de `config.ini`. Hace falta `[email] habilitado = true` y la variable de entorno `CLARITA_SECRETO` (texto largo al azar, para firmar los códigos).
+
 ## 5. Mandar el PDF por mail (opcional)
 
 En `config.ini`, sección `[email]`, poné `habilitado = true`. Con Gmail necesitás una [contraseña de aplicación](https://myaccount.google.com/apppasswords) (requiere verificación en dos pasos). Siempre te llega una copia a `enviar_a`; con `enviar_al_cliente = true` también se la manda al mail del cliente.

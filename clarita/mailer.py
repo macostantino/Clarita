@@ -9,7 +9,7 @@ from pathlib import Path
 from clarita.config import Email
 
 
-def enviar(cfg: Email, destinatarios: list[str], asunto: str, cuerpo: str, adjunto: Path) -> None:
+def enviar(cfg: Email, destinatarios: list[str], asunto: str, cuerpo: str, adjunto: Path | None = None) -> None:
     destinatarios = [d for d in dict.fromkeys(destinatarios) if d]
     if not destinatarios:
         return
@@ -18,7 +18,8 @@ def enviar(cfg: Email, destinatarios: list[str], asunto: str, cuerpo: str, adjun
     msg["To"] = ", ".join(destinatarios)
     msg["Subject"] = asunto
     msg.set_content(cuerpo)
-    msg.add_attachment(adjunto.read_bytes(), maintype="application", subtype="pdf", filename=adjunto.name)
+    if adjunto is not None:
+        msg.add_attachment(adjunto.read_bytes(), maintype="application", subtype="pdf", filename=adjunto.name)
     contexto = ssl.create_default_context()
     if cfg.smtp_puerto == 465:
         with smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_puerto, context=contexto, timeout=60) as s:

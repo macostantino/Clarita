@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import configparser
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -35,6 +35,15 @@ class Email:
 
 
 @dataclass
+class Seguridad:
+    tope_por_factura: float = 1_000_000
+    max_facturas_por_dia: int = 5
+    max_importe_por_dia: float = 3_000_000
+    minutos_codigo: int = 10
+    max_intentos: int = 3
+
+
+@dataclass
 class Config:
     base: Path
     emisor: Emisor
@@ -48,6 +57,7 @@ class Config:
     carpeta_pdf: Path
     email: Email
     database_url: str = ""
+    seguridad: Seguridad = field(default_factory=Seguridad)
 
     @property
     def produccion(self) -> bool:
@@ -105,6 +115,14 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
             enviar_a=m.get("enviar_a", ""),
             enviar_al_cliente=_bool(m.get("enviar_al_cliente", "false")),
         )
+        sg = cp["seguridad"] if cp.has_section("seguridad") else {}
+        seguridad = Seguridad(
+            tope_por_factura=float(sg.get("tope_por_factura", 1_000_000)),
+            max_facturas_por_dia=int(sg.get("max_facturas_por_dia", 5)),
+            max_importe_por_dia=float(sg.get("max_importe_por_dia", 3_000_000)),
+            minutos_codigo=int(sg.get("minutos_codigo", 10)),
+            max_intentos=int(sg.get("max_intentos", 3)),
+        )
         concepto = int(f.get("concepto", "2"))
         if concepto not in (1, 2, 3):
             raise ConfigError("[factura] concepto debe ser 1, 2 o 3.")
@@ -120,6 +138,7 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
             base_de_datos=p(r.get("base_de_datos", "data/clarita.db")),
             carpeta_pdf=p(r.get("carpeta_pdf", "facturas")),
             email=email,
+            seguridad=seguridad,
             database_url=(os.environ.get("DATABASE_URL") or r.get("database_url", "")).strip(),
         )
     except KeyError as exc:

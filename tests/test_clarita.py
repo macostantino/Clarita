@@ -223,3 +223,109 @@ def test_config_database_url(entorno, monkeypatch):
     assert cargar(entorno / "config.ini").database_url == ""
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db?sslmode=require")
     assert cargar(entorno / "config.ini").destino_db.startswith("postgresql://")
+
+
+# --- pedidos con confirmación por código ---
+@pytest.fixture
+def pedidos_env(entorno, monkeypatch):
+    from clarita import pedidos
+
+    monkeypatch.setenv("CLARITA_SECRETO", "x" * 40)
+    monkeypatch.setattr("clarita.mailer.enviar", lambda *a, **k: None)  # el PDF por mail, sin red
+    cfg = cargar(entorno / "config.ini")
+    cfg.email.habilitado, cfg.email.enviar_a = True, "yo@example.com"
+    sesion = SesionFalsa()
+    wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
+    f = Facturador(cfg, wsfe=WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion))
+    f.db.agregar_cliente("José Pérez", 96, 30123456, 5, "jose@example.com")
+    mails = []
+    pedir = lambda monto="150000", **kw: pedidos.pedir(  # noqa: E731
+        cfg, f.db, "jose", monto, enviar=lambda c, d, asunto, cuerpo: mails.append((d, asunto, cuerpo)), **kw
+    )
+    return pedidos, cfg, f, pedir, mails
+
+
+def _codigo(mails):
+    return re.search(r"Código: (\d{6})", mails[-1][2]).group(1)
+
+
+def test_pedido_confirmado_emite(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    assert mails[0][0] == ["yo@example.com"] and "José Pérez" in mails[0][2] and "150,000.00" in mails[0][2]
+    assert f.db.facturas() == []  # todavía no se emitió nada
+    assert _codigo(mails) not in str(f.db.pedido(pid)["codigo_hash"])  # nunca se guarda el código
+    r = pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert r.numero == 42 and f.db.pedido(pid)["estado"] == "emitido"
+    with pytest.raises(pedidos.PedidoError, match="emitido"):  # un código sirve una sola vez
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+
+
+def test_codigo_incorrecto_anula(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    for _ in range(2):
+        with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+            pedidos.confirmar(cfg, f.db, f, pid, "000000" if _codigo(mails) != "000000" else "111111")
+    with pytest.raises(pedidos.PedidoError, match="anulado"):
+        pedidos.confirmar(cfg, f.db, f, pid, "000000" if _codigo(mails) != "000000" else "111111")
+    with pytest.raises(pedidos.PedidoError):  # ni con el código correcto
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.facturas() == []
+
+
+def test_codigo_ligado_al_pedido(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    p1 = pedir("1000")
+    c1 = _codigo(mails)
+    p2 = pedir("2000")
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):  # el código del pedido 1 no sirve en el 2
+        pedidos.confirmar(cfg, f.db, f, p2, c1)
+    f.db.con.execute("UPDATE pedidos SET importe = 999999 WHERE id = ?", (p1,))  # cambiar el monto lo invalida
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+        pedidos.confirmar(cfg, f.db, f, p1, c1)
+
+
+def test_codigo_vencido(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    f.db.actualizar_pedido(pid, vence=1)
+    with pytest.raises(pedidos.PedidoError, match="venció"):
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.pedido(pid)["estado"] == "vencido"
+
+
+def test_topes(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    with pytest.raises(pedidos.PedidoError, match="tope"):
+        pedir("1.000.001")
+    cfg.seguridad.max_facturas_por_dia = 2
+    pedir("1000"), pedir("1000")
+    with pytest.raises(pedidos.PedidoError, match="máximo"):
+        pedir("1000")
+
+
+def test_sin_secreto_o_sin_mail(pedidos_env, monkeypatch):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.email.habilitado = False
+    with pytest.raises(pedidos.PedidoError, match="email"):
+        pedir()
+    cfg.email.habilitado = True
+    monkeypatch.delenv("CLARITA_SECRETO")
+    with pytest.raises(pedidos.PedidoError, match="CLARITA_SECRETO"):
+        pedir()
+
+
+def test_resumen(entorno):
+    db = DB(":memory:")
+    a = db.agregar_cliente("Ana", 96, 1, 5)
+    b = db.agregar_cliente("Beto", 96, 2, 5)
+    n = 0
+    for cid, fecha, imp in [(a.id, "2026-11-10", 100), (a.id, "2026-12-05", 250.5), (b.id, "2026-12-20", 1000), (b.id, "2026-10-01", 7)]:
+        n += 1
+        db.registrar_factura(cliente_id=cid, ambiente="homologacion", fecha=fecha, punto_venta=1, tipo_cbte=11, numero=n, importe=imp, concepto=2, descripcion="x", cae="1", cae_vto="2027-01-01", pdf="")
+    r = db.resumen("2026-11-01", "2026-12-31", "homologacion")
+    assert r["cantidad"] == 3 and r["total"] == Decimal("1350.50")
+    assert [f["cliente"] for f in r["por_cliente"]] == ["Beto", "Ana"]
+    assert db.resumen("2026-11-01", "2026-12-31", "homologacion", a.id)["total"] == Decimal("350.50")
+    assert db.resumen("2026-11-01", "2026-12-31", "produccion")["cantidad"] == 0
