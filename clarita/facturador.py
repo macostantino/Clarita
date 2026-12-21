@@ -54,7 +54,7 @@ def parsear_monto(texto: str | int | float | Decimal) -> Decimal:
 class Facturador:
     def __init__(self, cfg: Config, db: DB | None = None, wsfe: WSFE | None = None):
         self.cfg = cfg
-        self.db = db or DB(cfg.base_de_datos)
+        self.db = db or DB(cfg.destino_db)
         if wsfe is None:
             sesion = requests.Session()
             wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)

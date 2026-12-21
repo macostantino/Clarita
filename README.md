@@ -72,6 +72,19 @@ python -m clarita cliente editar 2 --email nuevo@acme.com
 Condiciones frente al IVA (`--iva`), obligatorias para ARCA desde la RG 5616:
 `ri`, `exento`, `consumidor_final`, `monotributo`, `no_categorizado`, `proveedor_exterior`, `cliente_exterior`, `iva_liberado`, `monotributo_social`, `iva_no_alcanzado`, `monotributo_promovido`.
 
+## 3 bis. Base de datos en Postgres (Neon)
+
+Por defecto Clarita guarda todo en un SQLite local (`data/clarita.db`). Para usar Postgres, por ejemplo [Neon](https://neon.tech) (plan gratis):
+
+1. Creá un proyecto en Neon y copiá la **connection string** (`postgresql://...?sslmode=require`).
+2. Pegala en `config.ini`, sección `[rutas]`, como `database_url = ...` (o exportá la variable `DATABASE_URL`, que tiene prioridad). `config.ini` no se sube a GitHub: **nunca pegues esa cadena en el repo ni en un chat**.
+3. Las tablas se crean solas la primera vez. Si ya tenías datos en SQLite:
+   ```bash
+   python -m clarita migrar-db   # copia clientes y facturas; se puede repetir sin duplicar
+   ```
+
+Si ponés `database_url`, el SQLite deja de usarse. Los tests con Postgres corren con `TEST_DATABASE_URL=<base descartable> python -m pytest`.
+
 ## 4. Facturar
 
 ```bash
@@ -119,6 +132,6 @@ Las pruebas simulan las respuestas de ARCA; no necesitan certificado ni conexió
 | `clarita/wsaa.py` | Firma el ticket de acceso (CMS) y lo guarda en `data/` mientras dure (12 h). |
 | `clarita/wsfe.py` | Último número autorizado, pedido de CAE, consulta de comprobantes. |
 | `clarita/pdf.py` | PDF con el formato de ARCA y el QR (RG 4892). |
-| `clarita/db.py` | SQLite con clientes y facturas emitidas. |
+| `clarita/db.py` | Clientes y facturas emitidas en Postgres (Neon) o SQLite. |
 | `clarita/facturador.py` | Une todo. Si se corta la conexión al pedir el CAE, consulta a ARCA si la factura igual quedó autorizada. |
 | `clarita/cli.py` | Comandos. |

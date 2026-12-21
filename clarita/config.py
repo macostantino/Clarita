@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import configparser
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,10 +47,16 @@ class Config:
     base_de_datos: Path
     carpeta_pdf: Path
     email: Email
+    database_url: str = ""
 
     @property
     def produccion(self) -> bool:
         return self.ambiente == "produccion"
+
+    @property
+    def destino_db(self) -> str | Path:
+        """Postgres si hay URL (config o variable DATABASE_URL); si no, el SQLite local."""
+        return self.database_url or self.base_de_datos
 
     @property
     def carpeta_datos(self) -> Path:
@@ -113,6 +120,7 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
             base_de_datos=p(r.get("base_de_datos", "data/clarita.db")),
             carpeta_pdf=p(r.get("carpeta_pdf", "facturas")),
             email=email,
+            database_url=(os.environ.get("DATABASE_URL") or r.get("database_url", "")).strip(),
         )
     except KeyError as exc:
         raise ConfigError(f"Falta el dato {exc} en {ruta}.") from exc

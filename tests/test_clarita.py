@@ -214,3 +214,12 @@ def test_cli_clientes(entorno, capsys):
     assert cli.main(["--config", cfg, "cliente", "agregar", "Mal", "--cuit", "30-50001091-3", "--iva", "ri"]) == 1
     assert cli.main(["--config", cfg, "cliente", "listar"]) == 0
     assert "Acme SA" in capsys.readouterr().out
+
+
+def test_config_database_url(entorno, monkeypatch):
+    from clarita.config import cargar
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert cargar(entorno / "config.ini").database_url == ""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db?sslmode=require")
+    assert cargar(entorno / "config.ini").destino_db.startswith("postgresql://")

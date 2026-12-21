@@ -97,6 +97,8 @@ def construir_parser() -> argparse.ArgumentParser:
     f.add_argument("--sin-mail", action="store_true")
     f.add_argument("-y", "--si", action="store_true", help="no pedir confirmación")
 
+    sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
+
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
     h.add_argument("-n", type=int, default=20)
     return ap
@@ -121,7 +123,10 @@ def _ejecutar(args) -> int:
     cfg = cargar(args.config)
     from clarita.db import DB
 
-    db = DB(cfg.base_de_datos)
+    if args.comando == "migrar-db":
+        return _migrar_db(cfg)
+
+    db = DB(cfg.destino_db)
 
     if args.comando == "cliente":
         if args.accion == "listar":
@@ -188,6 +193,22 @@ def _ejecutar(args) -> int:
             print(f"Observación ARCA [{cod}]: {msg}")
         return 0
     return 1
+
+
+def _migrar_db(cfg) -> int:
+    """Copia clientes y facturas del SQLite local a la base Postgres configurada."""
+    from clarita.db import DB, es_url_postgres, copiar
+
+    if not es_url_postgres(cfg.destino_db):
+        print("Primero configurá database_url en [rutas] de config.ini (o la variable DATABASE_URL).", file=sys.stderr)
+        return 1
+    if not cfg.base_de_datos.exists():
+        print(f"No hay base SQLite en {cfg.base_de_datos}; no hay nada que migrar.")
+        return 0
+    origen, destino = DB(cfg.base_de_datos), DB(cfg.destino_db)
+    n_cli, n_fac = copiar(origen, destino)
+    print(f"Migrados {n_cli} clientes y {n_fac} facturas nuevas a Postgres.")
+    return 0
 
 
 def _certificado(args) -> int:
