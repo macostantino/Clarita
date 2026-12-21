@@ -98,6 +98,9 @@ def construir_parser() -> argparse.ArgumentParser:
     f.add_argument("--sin-mail", action="store_true")
     f.add_argument("-y", "--si", action="store_true", help="no pedir confirmación")
 
+    dc = sub.add_parser("decir", help='escribile lo que querés: "facturale 50.000 a pedro" o "cuánto facturé en noviembre"')
+    dc.add_argument("frase", nargs="+")
+
     r = sub.add_parser("resumen", help="cuánto facturaste entre dos fechas, en total y por cliente")
     r.add_argument("--desde", type=_fecha, help="por defecto, el 1° del mes")
     r.add_argument("--hasta", type=_fecha, help="por defecto, hoy")
@@ -168,16 +171,23 @@ def _ejecutar(args) -> int:
             print(f"Cliente #{args.id} borrado.")
         return 0
 
+    if args.comando == "decir":
+        from clarita.interprete import interpretar
+
+        a = interpretar(" ".join(args.frase))
+        if a.tipo == "resumen":
+            return _mostrar_resumen(db, cfg, a.desde, a.hasta, a.cliente)
+        from clarita import pedidos
+
+        cliente = db.buscar_cliente(a.cliente)  # si es ambiguo o no existe, avisa antes de pedir nada
+        print(f"Entendí: Factura C a {cliente.nombre} por $ {a.monto:,.2f}" + (f" ({a.detalle})" if a.detalle else ""))
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle)
+        print(f"Pedido #{pid}: te mandé un código por mail. Confirmalo con:  python -m clarita confirmar {pid}")
+        return 0
+
     if args.comando == "resumen":
         hoy = date.today()
-        desde, hasta = args.desde or hoy.replace(day=1), args.hasta or hoy
-        cid = db.buscar_cliente(args.cliente).id if args.cliente else None
-        res = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cid)
-        print(f"Facturado del {desde:%d/%m/%Y} al {hasta:%d/%m/%Y} [{cfg.ambiente}]")
-        for f in res["por_cliente"]:
-            print(f"  {f['cliente']:<32} {f['cantidad']:>3} fact.   $ {f['total']:>14,.2f}")
-        print(f"TOTAL: {res['cantidad']} facturas   $ {res['total']:,.2f}")
-        return 0
+        return _mostrar_resumen(db, cfg, args.desde or hoy.replace(day=1), args.hasta or hoy, args.cliente)
 
     if args.comando in ("pedir", "confirmar", "cancelar", "pedidos"):
         from clarita import pedidos
@@ -245,6 +255,16 @@ def _ejecutar(args) -> int:
             print(f"Observación ARCA [{cod}]: {msg}")
         return 0
     return 1
+
+
+def _mostrar_resumen(db, cfg, desde, hasta, cliente_texto) -> int:
+    cid = db.buscar_cliente(cliente_texto).id if cliente_texto else None
+    res = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cid)
+    print(f"Facturado del {desde:%d/%m/%Y} al {hasta:%d/%m/%Y} [{cfg.ambiente}]")
+    for f in res["por_cliente"]:
+        print(f"  {f['cliente']:<32} {f['cantidad']:>3} fact.   $ {f['total']:>14,.2f}")
+    print(f"TOTAL: {res['cantidad']} facturas   $ {res['total']:,.2f}")
+    return 0
 
 
 def _migrar_db(cfg) -> int:

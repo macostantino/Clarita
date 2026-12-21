@@ -35,9 +35,10 @@ def _hash(pedido_id: int, cliente_id: int, importe, codigo: str) -> str:
     return hmac.new(_secreto(), msg, hashlib.sha256).hexdigest()
 
 
-def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=mailer.enviar) -> int:
+def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None) -> int:
     """Registra el pedido como pendiente y manda el código por mail. Devuelve el id del pedido."""
     _secreto()
+    enviar = enviar or mailer.enviar
     if not cfg.email.habilitado or not cfg.email.enviar_a:
         raise PedidoError("Para confirmar por código hay que habilitar [email] en config.ini.")
     cliente = db.buscar_cliente(cliente_texto)

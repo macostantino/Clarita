@@ -112,6 +112,17 @@ python -m clarita pedidos                                    # estado de los ped
 
 El código es de 6 dígitos, vale solo para ese pedido (cliente e importe), vence a los 10 minutos, sirve una vez y se anula tras 3 errores. Los topes (monto por factura, facturas e importe por día) están en `[seguridad]` de `config.ini`. Hace falta `[email] habilitado = true` y la variable de entorno `CLARITA_SECRETO` (texto largo al azar, para firmar los códigos).
 
+### Escribirle lo que querés
+
+```bash
+python -m clarita decir "facturale 50.000 a pedro"
+python -m clarita decir "facturale 80 mil a Acme por Consultoría de noviembre"
+python -m clarita decir "cuánto facturé en noviembre"
+python -m clarita decir "cuánto le facturé a pedro este año"
+```
+
+Las frases se entienden con reglas, sin mandarlas a ningún servicio externo. Si algo es ambiguo (dos clientes que coinciden, falta el monto) te lo dice y no adivina. **«Facturale…» nunca emite**: solo crea el pedido y te manda el código por mail; la factura sale cuando lo confirmás.
+
 ## 5. Mandar el PDF por mail (opcional)
 
 En `config.ini`, sección `[email]`, poné `habilitado = true`. Con Gmail necesitás una [contraseña de aplicación](https://myaccount.google.com/apppasswords) (requiere verificación en dos pasos). Siempre te llega una copia a `enviar_a`; con `enviar_al_cliente = true` también se la manda al mail del cliente.

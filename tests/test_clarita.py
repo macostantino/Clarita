@@ -329,3 +329,58 @@ def test_resumen(entorno):
     assert [f["cliente"] for f in r["por_cliente"]] == ["Beto", "Ana"]
     assert db.resumen("2026-11-01", "2026-12-31", "homologacion", a.id)["total"] == Decimal("350.50")
     assert db.resumen("2026-11-01", "2026-12-31", "produccion")["cantidad"] == 0
+
+
+# --- intérprete de frases ---
+@pytest.mark.parametrize(
+    "frase,cliente,monto,detalle",
+    [
+        ("facturale 50.000 a pedro", "pedro", "50000", None),
+        ("Facturale $150.000,50 a Acme SA por Consultoría de noviembre", "acme sa", "150000.50", "Consultoría de noviembre"),
+        ("facturale 50 mil a pedro", "pedro", "50000", None),
+        ("hacele una factura a ana lopez de 1,5 millones", "ana lopez", "1500000", None),
+        ("emití 80000 para juan perez", "juan perez", "80000", None),
+    ],
+)
+def test_interprete_facturar(frase, cliente, monto, detalle):
+    from clarita.interprete import interpretar
+
+    a = interpretar(frase, date(2026, 12, 21))
+    assert (a.tipo, a.cliente, a.monto, a.detalle) == ("facturar", cliente, Decimal(monto), detalle)
+
+
+@pytest.mark.parametrize(
+    "frase,cliente,desde,hasta",
+    [
+        ("cuánto facturé en noviembre", None, date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuanto le facturé a pedro este año", "pedro", date(2026, 1, 1), date(2026, 12, 21)),
+        ("resumen de acme del 01/11 al 30/11", "acme", date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuánto facturé el mes pasado a ana lopez", "ana lopez", date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuánto facturé", None, date(2026, 12, 1), date(2026, 12, 21)),
+    ],
+)
+def test_interprete_resumen(frase, cliente, desde, hasta):
+    from clarita.interprete import interpretar
+
+    a = interpretar(frase, date(2026, 12, 21))
+    assert (a.tipo, a.cliente, a.desde, a.hasta) == ("resumen", cliente, desde, hasta)
+
+
+@pytest.mark.parametrize("frase", ["", "hola", "facturale a pedro", "facturale 5000", "facturale 0 a pedro"])
+def test_interprete_no_adivina(frase):
+    from clarita.interprete import interpretar
+
+    with pytest.raises(ValueError):
+        interpretar(frase)
+
+
+def test_cli_decir(pedidos_env, monkeypatch, capsys):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    monkeypatch.setattr("clarita.mailer.enviar", lambda c, d, asunto, cuerpo, *a: mails.append((d, asunto, cuerpo)))
+    monkeypatch.setattr(cli, "cargar", lambda ruta: cfg)
+    assert cli.main(["decir", "facturale", "50.000", "a", "jose"]) == 0
+    out = capsys.readouterr().out
+    assert "José Pérez" in out and "50,000.00" in out and "Pedido #" in out
+    assert f.db.facturas() == []  # decir nunca emite: solo pide el código
+    assert cli.main(["decir", "facturale", "50.000", "a", "nadie"]) == 1
+    assert cli.main(["decir", "cuánto", "facturé"]) == 0
