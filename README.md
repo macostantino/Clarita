@@ -1,0 +1,124 @@
+# Clarita
+
+Tu facturadora personal de **Factura C electrónica** (monotributo) usando los web services oficiales de ARCA (ex AFIP):
+
+- **WSAA** para autenticarse con tu certificado digital.
+- **WSFEv1** para pedir el CAE de cada factura.
+
+Le decís el cliente y el monto, y Clarita pide el CAE, arma el PDF con el QR obligatorio, lo guarda en la base de datos y (si querés) te lo manda por mail.
+
+```bash
+python -m clarita facturar "Juan Pérez" 150000
+```
+
+> Arranca en **homologación** (el ambiente de pruebas de ARCA, sin validez fiscal). Cuando todo funcione, cambiás una línea y pasás a producción.
+
+---
+
+## 1. Instalación (una sola vez)
+
+Necesitás Python 3.10 o más nuevo.
+
+```bash
+git clone https://github.com/macostantino/clarita.git
+cd clarita
+python -m venv .venv
+source .venv/bin/activate        # en Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp config.example.ini config.ini # en Windows: copy config.example.ini config.ini
+```
+
+Abrí `config.ini` y completá tus datos (CUIT, nombre, domicilio, inicio de actividades, Ingresos Brutos).
+`config.ini`, la carpeta `certs/`, la base de datos y los PDF **no se suben a GitHub** (están en `.gitignore`).
+
+## 2. Certificado de homologación (pruebas)
+
+1. Generá la clave privada y el pedido de certificado:
+   ```bash
+   python -m clarita certificado
+   ```
+   Te crea `certs/clarita.key` (privada, no la compartas) y `certs/clarita.csr`.
+2. Entrá a [arca.gob.ar](https://www.arca.gob.ar) con tu **clave fiscal**.
+3. Si no lo tenés, en **Administrador de Relaciones de Clave Fiscal → Adherir servicio** buscá **"WSASS - Autogestión Certificados Homologación"** y adherilo.
+4. Abrí **WSASS**:
+   - **Nuevo Certificado**: nombre `clarita`, pegá el contenido completo de `certs/clarita.csr` y apretá **Crear DN y obtener certificado**.
+   - Copiá el certificado que aparece (desde `-----BEGIN CERTIFICATE-----` hasta `-----END CERTIFICATE-----`) en un archivo `certs/clarita.crt`.
+   - **Crear autorización a servicio**: elegí el certificado `clarita`, tu CUIT y el servicio **wsfe**.
+5. Probá la conexión:
+   ```bash
+   python -m clarita estado
+   ```
+   Tiene que mostrar los servidores en `OK` y el último número de factura.
+
+## 3. Cargar clientes
+
+```bash
+# Persona física identificada con DNI
+python -m clarita cliente agregar "Juan Pérez" --dni 30123456 --iva consumidor_final --email juan@mail.com
+
+# Empresa responsable inscripta
+python -m clarita cliente agregar "Acme SA" --cuit 30-71234567-1 --iva ri --domicilio "Av. Corrientes 1234, CABA"
+
+# Otro monotributista
+python -m clarita cliente agregar "Ana López" --cuit 27-11222333-4 --iva monotributo
+
+# Consumidor final sin identificar
+python -m clarita cliente agregar "Consumidor Final" --sin-doc --iva consumidor_final
+
+python -m clarita cliente listar
+python -m clarita cliente editar 2 --email nuevo@acme.com
+```
+
+Condiciones frente al IVA (`--iva`), obligatorias para ARCA desde la RG 5616:
+`ri`, `exento`, `consumidor_final`, `monotributo`, `no_categorizado`, `proveedor_exterior`, `cliente_exterior`, `iva_liberado`, `monotributo_social`, `iva_no_alcanzado`, `monotributo_promovido`.
+
+## 4. Facturar
+
+```bash
+python -m clarita facturar "Juan Pérez" 150000
+python -m clarita facturar acme "250.000,50" --detalle "Consultoría noviembre" --desde 01/11/2026 --hasta 30/11/2026
+python -m clarita facturar "#3" 80000 -y          # por id, sin pedir confirmación
+python -m clarita facturas                          # últimas facturas emitidas
+```
+
+- El cliente se busca por nombre (o parte, sin importar acentos), documento o `#id`.
+- Para servicios, el período facturado es por defecto del 1° del mes a hoy, y el vencimiento de pago es hoy + `dias_vto_pago`.
+- El PDF queda en `facturas/`.
+
+## 5. Mandar el PDF por mail (opcional)
+
+En `config.ini`, sección `[email]`, poné `habilitado = true`. Con Gmail necesitás una [contraseña de aplicación](https://myaccount.google.com/apppasswords) (requiere verificación en dos pasos). Siempre te llega una copia a `enviar_a`; con `enviar_al_cliente = true` también se la manda al mail del cliente.
+
+## 6. Pasar a producción (facturas reales)
+
+1. **Punto de venta**: en ARCA, **Administración de puntos de venta y domicilios → A/B/M de Puntos de venta → Agregar**. Elegí el sistema **"Factura Electrónica - Monotributo - Web Services"**. Anotá el número (no puede ser el mismo que usás en "Comprobantes en línea").
+2. **Certificado de producción**: en `config.ini` cambiá
+   ```ini
+   certificado = certs/produccion.crt
+   clave = certs/produccion.key
+   ```
+   y corré `python -m clarita certificado --alias clarita-prod`.
+3. En ARCA, adherí **"Administración de Certificados Digitales"** (Administrador de Relaciones → Adherir servicio). Entrá, **Agregar alias** `clarita-prod`, subí `certs/clarita-prod.csr` y descargá el certificado como `certs/produccion.crt`.
+4. En **Administrador de Relaciones de Clave Fiscal → Nueva Relación → Buscar → ARCA → WebServices → Facturación Electrónica**. En "Representante" elegí el computador fiscal `clarita-prod` y confirmá.
+5. En `config.ini`: `ambiente = produccion` y `punto_venta = <el número del paso 1>`.
+6. `python -m clarita estado` y tu primera factura real.
+
+## Pruebas
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+Las pruebas simulan las respuestas de ARCA; no necesitan certificado ni conexión.
+
+## Cómo está armado
+
+| Archivo | Qué hace |
+|---|---|
+| `clarita/wsaa.py` | Firma el ticket de acceso (CMS) y lo guarda en `data/` mientras dure (12 h). |
+| `clarita/wsfe.py` | Último número autorizado, pedido de CAE, consulta de comprobantes. |
+| `clarita/pdf.py` | PDF con el formato de ARCA y el QR (RG 4892). |
+| `clarita/db.py` | SQLite con clientes y facturas emitidas. |
+| `clarita/facturador.py` | Une todo. Si se corta la conexión al pedir el CAE, consulta a ARCA si la factura igual quedó autorizada. |
+| `clarita/cli.py` | Comandos. |

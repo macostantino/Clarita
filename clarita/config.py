@@ -1,0 +1,124 @@
+"""Lectura de config.ini."""
+from __future__ import annotations
+
+import configparser
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass
+class Emisor:
+    cuit: int
+    razon_social: str
+    domicilio: str
+    condicion_iva: str
+    ingresos_brutos: str
+    inicio_actividades: str
+    punto_venta: int
+
+
+@dataclass
+class Email:
+    habilitado: bool
+    smtp_host: str
+    smtp_puerto: int
+    usuario: str
+    contrasena: str
+    remitente: str
+    enviar_a: str
+    enviar_al_cliente: bool
+
+
+@dataclass
+class Config:
+    base: Path
+    emisor: Emisor
+    ambiente: str
+    certificado: Path
+    clave: Path
+    concepto: int
+    descripcion: str
+    dias_vto_pago: int
+    base_de_datos: Path
+    carpeta_pdf: Path
+    email: Email
+
+    @property
+    def produccion(self) -> bool:
+        return self.ambiente == "produccion"
+
+    @property
+    def carpeta_datos(self) -> Path:
+        return self.base_de_datos.parent
+
+
+def cargar(ruta: str | Path = "config.ini") -> Config:
+    ruta = Path(ruta)
+    if not ruta.exists():
+        raise ConfigError(
+            f"No encuentro {ruta}. Copiá config.example.ini como config.ini y completalo."
+        )
+    cp = configparser.ConfigParser()
+    cp.read(ruta, encoding="utf-8")
+    base = ruta.resolve().parent
+
+    def p(valor: str) -> Path:
+        v = Path(valor)
+        return v if v.is_absolute() else base / v
+
+    try:
+        e = cp["emisor"]
+        emisor = Emisor(
+            cuit=int(e["cuit"].replace("-", "").strip()),
+            razon_social=e["razon_social"].strip(),
+            domicilio=e["domicilio"].strip(),
+            condicion_iva=e.get("condicion_iva", "Responsable Monotributo").strip(),
+            ingresos_brutos=e.get("ingresos_brutos", "").strip(),
+            inicio_actividades=e.get("inicio_actividades", "").strip(),
+            punto_venta=int(e["punto_venta"]),
+        )
+        a = cp["arca"]
+        ambiente = a.get("ambiente", "homologacion").strip().lower()
+        if ambiente not in ("homologacion", "produccion"):
+            raise ConfigError("[arca] ambiente debe ser 'homologacion' o 'produccion'.")
+        f = cp["factura"] if cp.has_section("factura") else {}
+        r = cp["rutas"] if cp.has_section("rutas") else {}
+        m = cp["email"] if cp.has_section("email") else configparser.SectionProxy(cp, "email")
+        email = Email(
+            habilitado=_bool(m.get("habilitado", "false")),
+            smtp_host=m.get("smtp_host", "smtp.gmail.com"),
+            smtp_puerto=int(m.get("smtp_puerto", "465")),
+            usuario=m.get("usuario", ""),
+            contrasena=m.get("contrasena", ""),
+            remitente=m.get("remitente", m.get("usuario", "")),
+            enviar_a=m.get("enviar_a", ""),
+            enviar_al_cliente=_bool(m.get("enviar_al_cliente", "false")),
+        )
+        concepto = int(f.get("concepto", "2"))
+        if concepto not in (1, 2, 3):
+            raise ConfigError("[factura] concepto debe ser 1, 2 o 3.")
+        return Config(
+            base=base,
+            emisor=emisor,
+            ambiente=ambiente,
+            certificado=p(a["certificado"]),
+            clave=p(a["clave"]),
+            concepto=concepto,
+            descripcion=f.get("descripcion", "Servicios profesionales"),
+            dias_vto_pago=int(f.get("dias_vto_pago", "10")),
+            base_de_datos=p(r.get("base_de_datos", "data/clarita.db")),
+            carpeta_pdf=p(r.get("carpeta_pdf", "facturas")),
+            email=email,
+        )
+    except KeyError as exc:
+        raise ConfigError(f"Falta el dato {exc} en {ruta}.") from exc
+    except ValueError as exc:
+        raise ConfigError(f"Dato inválido en {ruta}: {exc}") from exc
+
+
+def _bool(v: str) -> bool:
+    return str(v).strip().lower() in ("1", "true", "si", "sí", "yes")

@@ -1,0 +1,14 @@
+# Datos sensibles y locales: NUNCA subir a GitHub
+config.ini
+certs/
+*.key
+*.crt
+*.csr
+*.pem
+*.p12
+data/
+facturas/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

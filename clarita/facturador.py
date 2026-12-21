@@ -1,0 +1,185 @@
+"""Une todo: cliente + monto -> CAE -> PDF -> base de datos -> mail."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+import requests
+
+from clarita import mailer, pdf
+from clarita.config import Config
+from clarita.db import DB, Cliente
+from clarita.tablas import FACTURA_C
+from clarita.wsaa import WSAA
+from clarita.wsfe import WSFE, Autorizacion, PedidoFactura, WSFEError
+
+# RG 5700: a consumidor final hay que identificarlo desde este importe (actualizable).
+TOPE_CONSUMIDOR_FINAL_SIN_IDENTIFICAR = Decimal("10000000")
+
+
+@dataclass
+class Resultado:
+    cliente: Cliente
+    numero: int
+    importe: Decimal
+    cae: str
+    cae_vto: date
+    pdf: Path
+    mail_enviado_a: list[str]
+    observaciones: list[tuple[str, str]]
+
+
+def parsear_monto(texto: str | int | float | Decimal) -> Decimal:
+    """Acepta 150000, 150.000, 150.000,50, 150000.50, $ 150.000."""
+    if isinstance(texto, (int, float, Decimal)):
+        valor = Decimal(str(texto))
+    else:
+        s = texto.strip().replace("$", "").replace(" ", "")
+        if "," in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+            s = s.replace(".", "")
+        try:
+            valor = Decimal(s)
+        except InvalidOperation as exc:
+            raise ValueError(f"Monto inválido: '{texto}'") from exc
+    if valor <= 0:
+        raise ValueError("El monto tiene que ser mayor a cero.")
+    return valor.quantize(Decimal("0.01"))
+
+
+class Facturador:
+    def __init__(self, cfg: Config, db: DB | None = None, wsfe: WSFE | None = None):
+        self.cfg = cfg
+        self.db = db or DB(cfg.base_de_datos)
+        if wsfe is None:
+            sesion = requests.Session()
+            wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
+            wsfe = WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion)
+        self.wsfe = wsfe
+
+    def facturar(
+        self,
+        cliente_texto: str,
+        monto,
+        descripcion: str | None = None,
+        fecha: date | None = None,
+        desde: date | None = None,
+        hasta: date | None = None,
+        enviar_mail: bool = True,
+    ) -> Resultado:
+        cfg = self.cfg
+        cliente = self.db.buscar_cliente(cliente_texto)
+        importe = parsear_monto(monto)
+        if cliente.doc_tipo == 99 and importe >= TOPE_CONSUMIDOR_FINAL_SIN_IDENTIFICAR:
+            raise ValueError(
+                "Para este importe ARCA exige identificar al consumidor final (DNI o CUIT). "
+                "Cargale el documento al cliente."
+            )
+        fecha = fecha or date.today()
+        concepto = cfg.concepto
+        if concepto in (2, 3):
+            desde = desde or fecha.replace(day=1)
+            hasta = hasta or fecha
+            vto = max(fecha, hasta) + timedelta(days=cfg.dias_vto_pago)
+        else:
+            desde = hasta = vto = None
+        pv = cfg.emisor.punto_venta
+        numero = self.wsfe.ultimo_autorizado(pv, FACTURA_C) + 1
+        pedido = PedidoFactura(
+            punto_venta=pv,
+            numero=numero,
+            fecha=fecha,
+            concepto=concepto,
+            doc_tipo=cliente.doc_tipo,
+            doc_nro=cliente.doc_nro if cliente.doc_tipo != 99 else 0,
+            condicion_iva_receptor=cliente.condicion_iva,
+            importe=importe,
+            servicio_desde=desde,
+            servicio_hasta=hasta,
+            vto_pago=vto,
+        )
+        aut = self._autorizar_seguro(pedido)
+        descripcion = descripcion or cfg.descripcion
+
+        nombre_pdf = (
+            f"FC-C_{pv:05d}-{numero:08d}_{_archivo(cliente.nombre)}"
+            f"{'_HOMOLOGACION' if not cfg.produccion else ''}.pdf"
+        )
+        ruta_pdf = pdf.generar(
+            pdf.DatosPDF(
+                emisor_cuit=cfg.emisor.cuit,
+                emisor_nombre=cfg.emisor.razon_social,
+                emisor_domicilio=cfg.emisor.domicilio,
+                emisor_condicion=cfg.emisor.condicion_iva,
+                emisor_iibb=cfg.emisor.ingresos_brutos,
+                emisor_inicio=cfg.emisor.inicio_actividades,
+                punto_venta=pv,
+                numero=numero,
+                fecha=fecha,
+                concepto=concepto,
+                cliente_nombre=cliente.nombre,
+                cliente_doc_tipo=pedido.doc_tipo,
+                cliente_doc_nro=pedido.doc_nro,
+                cliente_condicion=cliente.condicion_iva,
+                cliente_domicilio=cliente.domicilio,
+                descripcion=descripcion,
+                importe=importe,
+                cae=aut.cae,
+                cae_vto=aut.cae_vto,
+                servicio_desde=desde,
+                servicio_hasta=hasta,
+                vto_pago=vto,
+                homologacion=not cfg.produccion,
+            ),
+            cfg.carpeta_pdf / nombre_pdf,
+        )
+        self.db.registrar_factura(
+            cliente_id=cliente.id,
+            ambiente=cfg.ambiente,
+            fecha=fecha.isoformat(),
+            punto_venta=pv,
+            tipo_cbte=FACTURA_C,
+            numero=numero,
+            importe=float(importe),
+            concepto=concepto,
+            descripcion=descripcion,
+            cae=aut.cae,
+            cae_vto=aut.cae_vto.isoformat(),
+            pdf=str(ruta_pdf),
+        )
+        enviados: list[str] = []
+        if enviar_mail and cfg.email.habilitado:
+            enviados = [cfg.email.enviar_a]
+            if cfg.email.enviar_al_cliente and cliente.email:
+                enviados.append(cliente.email)
+            mailer.enviar(
+                cfg.email,
+                enviados,
+                f"Factura C {pv:05d}-{numero:08d} - {cfg.emisor.razon_social}",
+                f"Hola {cliente.nombre},\n\nTe adjunto la Factura C N° {pv:05d}-{numero:08d} "
+                f"por {pdf.pesos(importe)}.\n\nSaludos,\n{cfg.emisor.razon_social}\n",
+                ruta_pdf,
+            )
+        return Resultado(cliente, numero, importe, aut.cae, aut.cae_vto, ruta_pdf, enviados, aut.observaciones)
+
+    def _autorizar_seguro(self, pedido: PedidoFactura) -> Autorizacion:
+        """Si se corta la conexión después de enviar, verifica si ARCA llegó a autorizar."""
+        try:
+            return self.wsfe.autorizar(pedido)
+        except WSFEError:
+            raise
+        except requests.RequestException:
+            ultimo = self.wsfe.ultimo_autorizado(pedido.punto_venta, pedido.tipo_cbte)
+            if ultimo >= pedido.numero:
+                recuperada = self.wsfe.consultar(pedido.punto_venta, pedido.numero, pedido.tipo_cbte)
+                if recuperada:
+                    return recuperada
+            raise
+
+
+def _archivo(nombre: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", nombre).strip("_")[:40]

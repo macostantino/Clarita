@@ -1,0 +1,4 @@
+cryptography>=42
+requests>=2.31
+reportlab>=4.0
+qrcode>=7.4
