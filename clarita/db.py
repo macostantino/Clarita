@@ -303,7 +303,7 @@ class DB:
                 from psycopg.rows import dict_row
             except ImportError as exc:  # pragma: no cover
                 raise RuntimeError("Falta psycopg: pip install -r requirements.txt") from exc
-            self.con = psycopg.connect(str(destino), row_factory=dict_row, connect_timeout=30, autocommit=True)
+            self.con = psycopg.connect(str(destino), row_factory=dict_row, connect_timeout=30, autocommit=True, prepare_threshold=None)
             self.con.execute(ESQUEMA_PG)
         else:
             ruta = Path(destino)
