@@ -12,12 +12,12 @@ import re
 import secrets
 import threading
 import webbrowser
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_file
 
-from clarita import panico, pedidos, tablas
+from clarita import ficha, panico, pedidos, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -39,6 +39,32 @@ def _documento(tipo: str, numero: str) -> tuple[int, int]:
             raise ValueError(f"El DNI {numero} no es válido.")
         return tablas.TIPOS_DOC["DNI"], int(n)
     return tablas.TIPOS_DOC["SIN_IDENTIFICAR"], 0
+
+
+def _pv_json(p) -> dict:
+    return {
+        "numero": p["numero"],
+        "ambiente": p["ambiente"],
+        "actividad_codigo": p["actividad_codigo"] or "",
+        "actividad_nombre": p["actividad_nombre"] or "",
+        "alias": p["alias"] or "",
+        "predeterminado": bool(p["predeterminado"]),
+    }
+
+
+def _ficha_json(cfg, db) -> dict:
+    ficha.sembrar(cfg, db)
+    e = db.emisor()
+    return {
+        "cuit": str(e["cuit"]),
+        "razon_social": e["razon_social"],
+        "domicilio": e["domicilio"],
+        "condicion_iva": e["condicion_iva"],
+        "ingresos_brutos": e["ingresos_brutos"],
+        "inicio_actividades": e["inicio_actividades"],
+        "ambiente": cfg.ambiente,
+        "puntos_venta": [_pv_json(p) for p in db.puntos_venta()],
+    }
 
 
 def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) -> dict:
@@ -103,7 +129,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         return {
             "ambiente": cfg.ambiente,
             "confirmacion": cfg.seguridad.confirmacion,
-            "emisor": cfg.emisor.razon_social,
+            "emisor": ficha.emisor_actual(cfg, db).razon_social,
+            "puntos_venta": [_pv_json(p) for p in db.puntos_venta(cfg.ambiente)],
             "condiciones": [{"clave": k, "nombre": v[1]} for k, v in tablas.CONDICIONES_IVA.items()],
             "hoy": date.today().isoformat(),
             "bloqueado": db.bloqueado(),
@@ -122,12 +149,22 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
     @app.post("/api/decir")
     @api
     def decir():
-        a = interpretar(str((request.json or {}).get("frase", "")))
+        d = request.json or {}
+        frase = str(d.get("frase", ""))
+        frase_limpia, pv_frase = ficha.detectar_servicio(db, cfg, frase)
+        a = interpretar(frase_limpia)
         if a.tipo == "resumen":
             return {"tipo": "resumen", **_resumen_json(db, cfg, a.desde, a.hasta, a.cliente)}
         cliente = db.buscar_cliente(a.cliente)  # ambiguo o inexistente: avisa antes de pedir nada
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle)
+        sel = d.get("punto_venta")
+        if sel and pv_frase and int(sel) != pv_frase:
+            raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
+        pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase)  # por servicio o predeterminado
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle, punto_venta=pv)
+        alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
         return {
+            "punto_venta": pv,
+            "servicio": alias or "",
             "tipo": "facturar",
             "pedido": pid,
             "cliente": cliente.nombre,
@@ -147,11 +184,71 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
             r = pedidos.confirmar(cfg, db, fact, pid, str(d.get("codigo", "")))
         fila = next(f for f in db.facturas(5) if f["numero"] == r.numero)
         return {
-            "numero": f"{cfg.emisor.punto_venta:05d}-{r.numero:08d}",
+            "numero": f"{r.punto_venta:05d}-{r.numero:08d}",
             "cae": str(r.cae),
             "factura_id": fila["id"],
             "observaciones": [f"[{c}] {m}" for c, m in r.observaciones],
         }
+
+    @app.get("/api/ficha")
+    @api
+    def ficha_ver():
+        return _ficha_json(cfg, db)
+
+    @app.post("/api/ficha")
+    @api
+    def ficha_guardar():
+        d = request.json or {}
+        razon, dom = str(d.get("razon_social", "")).strip(), str(d.get("domicilio", "")).strip()
+        cond = str(d.get("condicion_iva", "")).strip()
+        iibb, inicio = str(d.get("ingresos_brutos", "")).strip(), str(d.get("inicio_actividades", "")).strip()
+        if not razon or not dom or not cond:
+            raise ValueError("Razón social, domicilio y condición frente al IVA son obligatorios.")
+        if max(len(razon), len(dom), len(cond), len(iibb)) > 150:
+            raise ValueError("Algún dato es demasiado largo.")
+        try:
+            datetime.strptime(inicio, "%d/%m/%Y")
+        except ValueError as exc:
+            raise ValueError("La fecha de inicio de actividades debe ser dd/mm/aaaa.") from exc
+        ficha.sembrar(cfg, db)
+        db.guardar_emisor(dict(razon_social=razon, domicilio=dom, condicion_iva=cond, ingresos_brutos=iibb, inicio_actividades=inicio))
+        db.auditar("ficha_editada", "datos del emisor")
+        return _ficha_json(cfg, db)
+
+    @app.post("/api/pv/guardar")
+    @api
+    def pv_guardar():
+        d = request.json or {}
+        try:
+            numero = int(d.get("numero"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("El número de punto de venta debe ser un número.") from exc
+        if not 1 <= numero <= 99999:
+            raise ValueError("El punto de venta debe estar entre 1 y 99999.")
+        amb = str(d.get("ambiente", ""))
+        if amb not in ("homologacion", "produccion"):
+            raise ValueError("Elegí el ambiente: homologación o producción.")
+        codigo = re.sub(r"\s", "", str(d.get("actividad_codigo", "")))
+        if codigo and not (codigo.isdigit() and len(codigo) <= 8):
+            raise ValueError("El código de actividad son solo números (por ejemplo 681098).")
+        nombre = str(d.get("actividad_nombre", "")).strip()[:120]
+        alias = str(d.get("alias", "")).strip().lower()
+        if alias and not re.fullmatch(r"[a-záéíóúüñ0-9 ]{2,30}", alias):
+            raise ValueError("El nombre del servicio usa letras y números (2 a 30 caracteres).")
+        ficha.sembrar(cfg, db)
+        if alias and any(p["alias"] == alias and p["numero"] != numero for p in db.puntos_venta(amb)):
+            raise ValueError(f"Ya hay otro punto de venta de {amb} con el servicio «{alias}».")
+        db.guardar_punto_venta(numero, amb, codigo or None, nombre or None, alias or None, bool(d.get("predeterminado")))
+        db.auditar("punto_venta_guardado", f"{amb} {numero} {alias}")
+        return _ficha_json(cfg, db)
+
+    @app.post("/api/pv/borrar")
+    @api
+    def pv_borrar():
+        d = request.json or {}
+        db.borrar_punto_venta(int(d.get("numero", 0)), str(d.get("ambiente", "")))
+        db.auditar("punto_venta_borrado", f"{d.get('ambiente')} {d.get('numero')}")
+        return _ficha_json(cfg, db)
 
     @app.post("/api/cancelar")
     @api

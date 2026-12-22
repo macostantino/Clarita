@@ -66,7 +66,8 @@ def construir_parser() -> argparse.ArgumentParser:
     cert = sub.add_parser("certificado", help="genera la clave privada y el pedido de certificado (CSR)")
     cert.add_argument("--alias", default="clarita")
 
-    sub.add_parser("estado", help="verifica conexión con ARCA y el último número emitido")
+    es = sub.add_parser("estado", help="verifica conexión con ARCA y el último número emitido")
+    es.add_argument("--pv", type=int, help="punto de venta a consultar")
 
     cli = sub.add_parser("cliente", help="administrar clientes")
     csub = cli.add_subparsers(dest="accion", required=True)
@@ -97,6 +98,7 @@ def construir_parser() -> argparse.ArgumentParser:
     f.add_argument("--desde", type=_fecha, help="inicio del período facturado")
     f.add_argument("--hasta", type=_fecha, help="fin del período facturado")
     f.add_argument("--sin-mail", action="store_true")
+    f.add_argument("--pv", type=int, help="punto de venta (si no, el predeterminado de tu ficha)")
     f.add_argument("-y", "--si", action="store_true", help="no pedir confirmación")
 
     dc = sub.add_parser("decir", help='escribile lo que querés: "facturale 50.000 a pedro" o "cuánto facturé en noviembre"')
@@ -113,6 +115,7 @@ def construir_parser() -> argparse.ArgumentParser:
     pd.add_argument("--detalle")
     pd.add_argument("--desde", type=_fecha)
     pd.add_argument("--hasta", type=_fecha)
+    pd.add_argument("--pv", type=int, help="punto de venta (si no, el predeterminado de tu ficha)")
     cf = sub.add_parser("confirmar", help="confirma un pedido con el código del mail y emite la factura")
     cf.add_argument("pedido", type=int)
     cf.add_argument("--codigo", help="si no lo ponés, te lo pide (así no queda en el historial)")
@@ -145,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     try:
         return _ejecutar(args)
-    except (ConfigError, ValueError, LookupError, _PedidoError, _KMSError) as exc:
+    except (ConfigError, ValueError, LookupError, _PedidoError, _KMSError) as exc:  # FichaError es ValueError
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # errores de ARCA, red, etc.
@@ -211,14 +214,17 @@ def _ejecutar(args) -> int:
     if args.comando == "decir":
         from clarita.interprete import interpretar
 
-        a = interpretar(" ".join(args.frase))
+        from clarita import ficha
+
+        frase_limpia, pv_frase = ficha.detectar_servicio(db, cfg, " ".join(args.frase))
+        a = interpretar(frase_limpia)
         if a.tipo == "resumen":
             return _mostrar_resumen(db, cfg, a.desde, a.hasta, a.cliente)
         from clarita import pedidos
 
         cliente = db.buscar_cliente(a.cliente)  # si es ambiguo o no existe, avisa antes de pedir nada
         print(f"Entendí: Factura C a {cliente.nombre} por $ {a.monto:,.2f}" + (f" ({a.detalle})" if a.detalle else ""))
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle)
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle, punto_venta=pv_frase)
         print(f"Pedido #{pid}: te mandé un código por mail. Confirmalo con:  python -m clarita confirmar {pid}")
         return 0
 
@@ -230,7 +236,7 @@ def _ejecutar(args) -> int:
         from clarita import pedidos
 
         if args.comando == "pedir":
-            pid = pedidos.pedir(cfg, db, args.cliente, args.monto, args.detalle, args.desde, args.hasta)
+            pid = pedidos.pedir(cfg, db, args.cliente, args.monto, args.detalle, args.desde, args.hasta, punto_venta=args.pv)
             print(f"Pedido #{pid} creado. Te mandé un código por mail; confirmalo con:  python -m clarita confirmar {pid}")
         elif args.comando == "cancelar":
             pedidos.cancelar(db, args.pedido)
@@ -245,7 +251,7 @@ def _ejecutar(args) -> int:
 
             codigo = args.codigo or getpass.getpass("Código del mail: ")
             r = pedidos.confirmar(cfg, db, Facturador(cfg, db), args.pedido, codigo)
-            print(f"Factura C {cfg.emisor.punto_venta:05d}-{r.numero:08d} autorizada. CAE {r.cae}\nPDF: {r.pdf}")
+            print(f"Factura C {r.punto_venta:05d}-{r.numero:08d} autorizada. CAE {r.cae}\nPDF: {r.pdf}")
         return 0
 
     if args.comando == "facturas":
@@ -263,8 +269,11 @@ def _ejecutar(args) -> int:
     if args.comando == "estado":
         print(f"Ambiente: {cfg.ambiente}")
         print("Servidores ARCA:", fact.wsfe.dummy())
-        ultimo = fact.wsfe.ultimo_autorizado(cfg.emisor.punto_venta)
-        print(f"Último Factura C autorizada en PV {cfg.emisor.punto_venta}: {ultimo}")
+        from clarita import ficha
+
+        pv = ficha.elegir_punto_venta(db, cfg, args.pv)
+        ultimo = fact.wsfe.ultimo_autorizado(pv)
+        print(f"Último Factura C autorizada en PV {pv}: {ultimo}")
         return 0
 
     if args.comando == "facturar":
@@ -282,8 +291,9 @@ def _ejecutar(args) -> int:
             desde=args.desde,
             hasta=args.hasta,
             enviar_mail=not args.sin_mail,
+            punto_venta=args.pv,
         )
-        print(f"Factura C {cfg.emisor.punto_venta:05d}-{r.numero:08d} autorizada.")
+        print(f"Factura C {r.punto_venta:05d}-{r.numero:08d} autorizada.")
         print(f"CAE {r.cae} (vence {r.cae_vto:%d/%m/%Y})")
         print(f"PDF: {r.pdf}")
         if r.mail_enviado_a:

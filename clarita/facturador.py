@@ -11,6 +11,7 @@ import requests
 
 from clarita import mailer, pdf
 from clarita.config import Config
+from clarita import ficha
 from clarita.db import DB, Cliente
 from clarita.tablas import FACTURA_C
 from clarita.wsaa import WSAA
@@ -30,6 +31,7 @@ class Resultado:
     pdf: Path
     mail_enviado_a: list[str]
     observaciones: list[tuple[str, str]]
+    punto_venta: int = 0
 
 
 def parsear_monto(texto: str | int | float | Decimal) -> Decimal:
@@ -62,7 +64,7 @@ class Facturador:
         if wsfe is None:
             sesion = requests.Session()
             wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
-            wsfe = WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion)
+            wsfe = WSFE(cfg.ambiente, emisor.cuit, wsaa, sesion)
         self.wsfe = wsfe
 
     def facturar(
@@ -74,8 +76,10 @@ class Facturador:
         desde: date | None = None,
         hasta: date | None = None,
         enviar_mail: bool = True,
+        punto_venta: int | None = None,
     ) -> Resultado:
         cfg = self.cfg
+        emisor = ficha.emisor_actual(cfg, self.db)
         motivo = self.db.bloqueado()
         if motivo:
             raise Bloqueado(f"Clarita está bloqueada ({motivo}). No se emite nada hasta que la desbloquees.")
@@ -94,7 +98,7 @@ class Facturador:
             vto = max(fecha, hasta) + timedelta(days=cfg.dias_vto_pago)
         else:
             desde = hasta = vto = None
-        pv = cfg.emisor.punto_venta
+        pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta)
         numero = self.wsfe.ultimo_autorizado(pv, FACTURA_C) + 1
         pedido = PedidoFactura(
             punto_venta=pv,
@@ -118,12 +122,12 @@ class Facturador:
         )
         ruta_pdf = pdf.generar(
             pdf.DatosPDF(
-                emisor_cuit=cfg.emisor.cuit,
-                emisor_nombre=cfg.emisor.razon_social,
-                emisor_domicilio=cfg.emisor.domicilio,
-                emisor_condicion=cfg.emisor.condicion_iva,
-                emisor_iibb=cfg.emisor.ingresos_brutos,
-                emisor_inicio=cfg.emisor.inicio_actividades,
+                emisor_cuit=emisor.cuit,
+                emisor_nombre=emisor.razon_social,
+                emisor_domicilio=emisor.domicilio,
+                emisor_condicion=emisor.condicion_iva,
+                emisor_iibb=emisor.ingresos_brutos,
+                emisor_inicio=emisor.inicio_actividades,
                 punto_venta=pv,
                 numero=numero,
                 fecha=fecha,
@@ -166,12 +170,12 @@ class Facturador:
             mailer.enviar(
                 cfg.email,
                 enviados,
-                f"Factura C {pv:05d}-{numero:08d} - {cfg.emisor.razon_social}",
+                f"Factura C {pv:05d}-{numero:08d} - {emisor.razon_social}",
                 f"Hola {cliente.nombre},\n\nTe adjunto la Factura C N° {pv:05d}-{numero:08d} "
-                f"por {pdf.pesos(importe)}.\n\nSaludos,\n{cfg.emisor.razon_social}\n",
+                f"por {pdf.pesos(importe)}.\n\nSaludos,\n{emisor.razon_social}\n",
                 ruta_pdf,
             )
-        return Resultado(cliente, numero, importe, aut.cae, aut.cae_vto, ruta_pdf, enviados, aut.observaciones)
+        return Resultado(cliente, numero, importe, aut.cae, aut.cae_vto, ruta_pdf, enviados, aut.observaciones, pv)
 
     def _autorizar_seguro(self, pedido: PedidoFactura) -> Autorizacion:
         """Si se corta la conexión después de enviar, verifica si ARCA llegó a autorizar."""

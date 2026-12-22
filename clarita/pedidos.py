@@ -13,7 +13,7 @@ import secrets
 import time
 from decimal import Decimal
 
-from clarita import mailer
+from clarita import ficha, mailer
 from clarita.config import Config
 from clarita.db import DB
 from clarita.facturador import Facturador, parsear_monto
@@ -30,12 +30,15 @@ def _secreto() -> bytes:
     return s.encode()
 
 
-def _hash(pedido_id: int, cliente_id: int, importe, codigo: str) -> str:
-    msg = f"{pedido_id}|{cliente_id}|{Decimal(str(importe)):.2f}|{codigo}".encode()
+def _hash(pedido_id: int, cliente_id: int, importe, punto_venta, codigo: str) -> str:
+    msg = f"{pedido_id}|{cliente_id}|{Decimal(str(importe)):.2f}|{punto_venta}|{codigo}".encode()
     return hmac.new(_secreto(), msg, hashlib.sha256).hexdigest()
 
 
-def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None) -> int:
+def pedir(
+    cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None,
+    punto_venta: int | None = None, texto: str | None = None,
+) -> int:
     """Registra el pedido como pendiente y manda el código por mail. Devuelve el id del pedido."""
     motivo = db.bloqueado()
     if motivo:
@@ -48,6 +51,8 @@ def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=No
             raise PedidoError("Para confirmar por código hay que habilitar [email] en config.ini.")
     cliente = db.buscar_cliente(cliente_texto)
     importe = parsear_monto(monto)
+    # El punto de venta se elige por servicio: el indicado, el que nombra la frase, o el predeterminado.
+    pv = ficha.elegir_punto_venta(db, cfg, punto_venta, texto)
     sg = cfg.seguridad
     if importe > Decimal(str(sg.tope_por_factura)):
         raise PedidoError(f"El importe supera el tope por factura ({sg.tope_por_factura:,.0f}).")
@@ -60,14 +65,14 @@ def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=No
     if total + importe > Decimal(str(sg.max_importe_por_dia)):
         raise PedidoError(f"Superaría el máximo diario de {sg.max_importe_por_dia:,.0f}.")
 
-    pid = db.crear_pedido(cliente.id, importe, detalle, desde.isoformat() if desde else None, hasta.isoformat() if hasta else None)
+    pid = db.crear_pedido(cliente.id, importe, detalle, desde.isoformat() if desde else None, hasta.isoformat() if hasta else None, pv)
     if pantalla:
         db.actualizar_pedido(pid, codigo_hash="PANTALLA", vence=int(time.time()) + sg.minutos_codigo * 60)
         return pid
     codigo = f"{secrets.randbelow(1_000_000):06d}"
     db.actualizar_pedido(
         pid,
-        codigo_hash=_hash(pid, cliente.id, importe, codigo),
+        codigo_hash=_hash(pid, cliente.id, importe, pv, codigo),
         vence=int(time.time()) + sg.minutos_codigo * 60,
     )
     try:
@@ -75,7 +80,7 @@ def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=No
             cfg.email,
             [cfg.email.enviar_a],
             f"Clarita: código para facturar ({codigo})",
-            f"Pedido #{pid}\nFactura C a {cliente.nombre}\nImporte: $ {importe:,.2f} ({cfg.ambiente})\n\n"
+            f"Pedido #{pid}\nFactura C a {cliente.nombre}\nImporte: $ {importe:,.2f} ({cfg.ambiente})\nPunto de venta: {pv}\n\n"
             f"Código: {codigo}\nVence en {sg.minutos_codigo} minutos.\n\n"
             "Si no pediste esta factura, ignorá este mail y no pasa nada.",
         )
@@ -95,7 +100,7 @@ def confirmar(cfg: Config, db: DB, fact: Facturador, pedido_id: int, codigo: str
     if time.time() > p["vence"]:
         db.pasar_estado(pedido_id, "pendiente", "vencido")
         raise PedidoError("El código venció. Hacé un pedido nuevo.")
-    esperado = _hash(pedido_id, p["cliente_id"], p["importe"], codigo.strip())
+    esperado = _hash(pedido_id, p["cliente_id"], p["importe"], p["punto_venta"], codigo.strip())
     if not hmac.compare_digest(esperado, p["codigo_hash"]):
         intentos = p["intentos"] + 1
         db.actualizar_pedido(pedido_id, intentos=intentos)
@@ -127,7 +132,8 @@ def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
     hasta = _fecha(p["hasta"])
     try:
         r = fact.facturar(
-            f"#{p['cliente_id']}", Decimal(str(p["importe"])), descripcion=p["detalle"], desde=desde, hasta=hasta
+            f"#{p['cliente_id']}", Decimal(str(p["importe"])), descripcion=p["detalle"], desde=desde, hasta=hasta,
+            punto_venta=p["punto_venta"],
         )
     except Exception as exc:
         db.actualizar_pedido(pedido_id, estado="fallido", error=str(exc)[:500])

@@ -698,3 +698,107 @@ def test_cli_kms_csr(clave_kms, monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("GOOGLE_ACCESS_TOKEN", raising=False)
     assert cli.main(["kms-csr", "--version", "x", "--cuit", "20217031924", "--razon-social", "M"]) == 1  # sin token: error claro
     assert "GOOGLE_ACCESS_TOKEN" in capsys.readouterr().err
+
+
+# --- ficha y puntos de venta por servicio ---
+def test_ficha_se_siembra_y_elige_por_servicio(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    assert ficha.emisor_actual(cfg, db).cuit == cfg.emisor.cuit  # primera vez: la crea desde config.ini
+    assert [p["numero"] for p in db.puntos_venta("homologacion")] == [3]
+    db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    db.guardar_punto_venta(5, "homologacion", "681098", "Inmobiliarios", "inmobiliario", predeterminado=True)
+    assert ficha.elegir_punto_venta(db, cfg) == 5  # predeterminado
+    assert ficha.elegir_punto_venta(db, cfg, texto="facturale 5000 a pedro profesional") == 4  # por servicio
+    assert ficha.elegir_punto_venta(db, cfg, 3) == 3  # explícito
+    with pytest.raises(ValueError, match="no está en tu ficha"):
+        ficha.elegir_punto_venta(db, cfg, 9)
+    with pytest.raises(ValueError, match="más de un"):
+        ficha.elegir_punto_venta(db, cfg, texto="profesional e inmobiliario")
+
+
+def test_produccion_sin_puntos_de_venta_no_emite(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.emisor_actual(cfg, db)
+    cfg.ambiente = "produccion"  # la ficha solo tiene el punto de venta de pruebas
+    with pytest.raises(ValueError, match="ningún punto de venta de produccion"):
+        ficha.elegir_punto_venta(db, cfg)
+
+
+def test_cuit_distinto_al_de_la_ficha(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.emisor_actual(cfg, db)
+    cfg.emisor.cuit = 30500010912
+    with pytest.raises(ValueError, match="no coincide"):
+        ficha.emisor_actual(cfg, db)
+
+
+def test_pedido_usa_el_punto_de_venta_del_servicio(pedidos_env):
+    from clarita import ficha
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    ficha.sembrar(cfg, f.db)
+    f.db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    pid = pedir("2000", punto_venta=4)
+    assert f.db.pedido(pid)["punto_venta"] == 4 and "Punto de venta: 4" in mails[-1][2]
+    r = pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert r.punto_venta == 4 and f.db.facturas()[0]["punto_venta"] == 4
+    # el punto de venta forma parte de lo que firma el código: cambiarlo lo invalida
+    pid2 = pedir("3000")
+    f.db.actualizar_pedido(pid2, punto_venta=4)
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+        pedidos.confirmar(cfg, f.db, f, pid2, _codigo(mails))
+
+
+def test_migracion_de_pedidos_sin_punto_venta(tmp_path):
+    import sqlite3
+
+    ruta = tmp_path / "viejo.db"
+    con = sqlite3.connect(ruta)
+    con.executescript("CREATE TABLE clientes (id INTEGER PRIMARY KEY); CREATE TABLE pedidos (id INTEGER PRIMARY KEY AUTOINCREMENT, cliente_id INTEGER, importe REAL, detalle TEXT, desde TEXT, hasta TEXT, estado TEXT NOT NULL DEFAULT 'pendiente', codigo_hash TEXT NOT NULL DEFAULT '', vence INTEGER NOT NULL DEFAULT 0, intentos INTEGER NOT NULL DEFAULT 0, factura_numero INTEGER, error TEXT, creado TEXT NOT NULL DEFAULT '');")
+    con.commit(); con.close()
+    db = DB(ruta)  # no debe romper una base creada antes de existir esta columna
+    assert "punto_venta" in [r["name"] for r in db.con.execute("PRAGMA table_info(pedidos)")]
+
+
+def test_web_ficha_y_puntos_de_venta(web):
+    c, post, f, cfg = web
+    ver = lambda: c.get("/api/ficha", base_url="http://127.0.0.1:8765").get_json()  # noqa: E731
+    assert ver()["cuit"] == str(cfg.emisor.cuit)
+    r = post("/api/ficha", {"razon_social": "Marco C.", "domicilio": "Nueva 1", "condicion_iva": "Responsable Monotributo", "ingresos_brutos": "Exento", "inicio_actividades": "01/08/2023", "cuit": "999"})
+    assert r.status_code == 200 and r.get_json()["razon_social"] == "Marco C." and r.get_json()["cuit"] == str(cfg.emisor.cuit)  # el CUIT no se cambia
+    assert post("/api/ficha", {"razon_social": "x", "domicilio": "y", "condicion_iva": "z", "inicio_actividades": "mañana"}).status_code == 400
+    ok = post("/api/pv/guardar", {"numero": 4, "ambiente": "produccion", "alias": "Profesional", "actividad_codigo": "749009", "actividad_nombre": "Actividades profesionales"})
+    assert ok.status_code == 200
+    ok = post("/api/pv/guardar", {"numero": 3, "ambiente": "produccion", "alias": "inmobiliario", "actividad_codigo": "681098", "predeterminado": True}).get_json()
+    pvs = {p["numero"]: p for p in ok["puntos_venta"] if p["ambiente"] == "produccion"}
+    assert pvs[3]["predeterminado"] and not pvs[4]["predeterminado"] and pvs[4]["alias"] == "profesional"
+    assert post("/api/pv/guardar", {"numero": 5, "ambiente": "produccion", "alias": "inmobiliario"}).status_code == 400  # alias repetido
+    assert post("/api/pv/guardar", {"numero": "x", "ambiente": "produccion"}).status_code == 400
+    assert post("/api/pv/guardar", {"numero": 6, "ambiente": "produccion", "actividad_codigo": "abc"}).status_code == 400
+    assert any(e["evento"] == "ficha_editada" for e in f.db.auditoria())
+    # facturar eligiendo el servicio por la frase (en homologación; los de producción no se usan)
+    post("/api/pv/guardar", {"numero": 7, "ambiente": "homologacion", "alias": "profesional"})
+    d = post("/api/decir", {"frase": "facturale 5.000 a jose profesional"}).get_json()
+    assert d["punto_venta"] == 7 and d["servicio"] == "profesional"
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).get_json()["numero"].startswith("00007-")
+
+
+def test_servicio_se_separa_del_cliente(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez profesional") == ("facturale 5.000 a José Pérez", 4)
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez por profesional") == ("facturale 5.000 a José Pérez por", 4)
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez") == ("facturale 5.000 a José Pérez", None)

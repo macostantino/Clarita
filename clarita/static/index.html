@@ -51,6 +51,10 @@
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
       <button class="main" id="enviar">Enviar</button>
     </form>
+    <div class="row" style="margin-top:10px;align-items:center">
+      <span class="mut" style="white-space:nowrap">Servicio</span>
+      <select id="pv"></select>
+    </div>
     <div class="chips" id="chips"></div>
   </div>
 
@@ -60,6 +64,7 @@
     <button data-t="facturas" class="on">Facturas</button>
     <button data-t="resumen">Resumen</button>
     <button data-t="clientes">Clientes</button>
+    <button data-t="ficha">Mi ficha</button>
   </div>
 
   <section id="t-facturas" class="card"></section>
@@ -89,6 +94,33 @@
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
+  </section>
+  <section id="t-ficha" class="card hide">
+    <strong>Mis datos</strong>
+    <label>CUIT (no se cambia desde acá)</label><input id="fi-cuit" disabled>
+    <label>Razón social</label><input id="fi-razon">
+    <label>Domicilio comercial</label><input id="fi-dom">
+    <label>Condición frente al IVA</label><input id="fi-cond">
+    <div class="grid">
+      <div><label>Ingresos Brutos</label><input id="fi-iibb"></div>
+      <div><label>Inicio de actividades</label><input id="fi-inicio" placeholder="dd/mm/aaaa"></div>
+    </div>
+    <p><button class="main" id="fi-guardar">Guardar mis datos</button> <span id="fi-msg" class="mut"></span></p>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <strong>Puntos de venta por servicio</strong>
+    <p class="mut">Cada servicio tiene su punto de venta. Al escribir «facturale 50.000 a pedro inmobiliario», Clarita usa el del servicio que nombrás; si no nombrás ninguno, el predeterminado.</p>
+    <div id="pv-lista"></div>
+    <label>Número de punto de venta</label><input id="pv-num" inputmode="numeric">
+    <div class="grid">
+      <div><label>Ambiente</label><select id="pv-amb"><option value="homologacion">Homologación (pruebas)</option><option value="produccion">Producción</option></select></div>
+      <div><label>Nombre del servicio</label><input id="pv-alias" placeholder="ej: inmobiliario"></div>
+    </div>
+    <div class="grid">
+      <div><label>Código de actividad</label><input id="pv-cod" inputmode="numeric" placeholder="ej: 681098"></div>
+      <div><label>Actividad</label><input id="pv-nom" placeholder="ej: Servicios inmobiliarios"></div>
+    </div>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pv-def" style="width:auto"> Predeterminado de ese ambiente</label>
+    <p><button class="main" id="pv-guardar">Guardar punto de venta</button> <span id="pv-msg" class="mut"></span></p>
   </section>
   <button class="panic" id="panico">🛑 PÁNICO: bloquear todo</button>
 </main>
@@ -124,8 +156,15 @@ async function iniciar() {
   const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = hoy.slice(0, 8) + '01';
   for (const ej of ['facturale 50.000 a ', 'cuánto facturé este mes', 'cuánto facturé el mes pasado'])
     $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
+  llenarServicios();
   if (META.bloqueado) marcarBloqueada(META.bloqueado);
   cargarFacturas(); cargarClientes();
+}
+function llenarServicios() {
+  const pvs = META.puntos_venta || [];
+  const def = pvs.find(p => p.predeterminado);
+  $('pv').replaceChildren(el('option', { value:'' }, 'Automático' + (def ? ` (por defecto: ${def.alias || 'PV ' + def.numero})` : '')),
+    ...pvs.map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
 }
 function marcarBloqueada(motivo) {
   $('bloqueo').textContent = 'CLARITA ESTÁ BLOQUEADA — ' + motivo + '. Para volver a usarla hay que desbloquearla fuera de esta página.';
@@ -149,7 +188,7 @@ $('f').onsubmit = async (ev) => {
   const frase = $('frase').value.trim(); if (!frase) return;
   $('enviar').disabled = true;
   try {
-    const d = await api('/api/decir', { frase });
+    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null });
     if (d.tipo === 'resumen') { mostrar([el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
     else pedirConfirmacion(d);
   } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
@@ -158,7 +197,7 @@ $('f').onsubmit = async (ev) => {
 
 function pedirConfirmacion(d) {
   const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
-  const det = d.detalle ? el('div', { class:'mut' }, d.detalle) : '';
+  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
   const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
@@ -210,6 +249,42 @@ async function cargarClientes() {
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+function pintarFicha(f) {
+  $('fi-cuit').value = f.cuit; $('fi-razon').value = f.razon_social; $('fi-dom').value = f.domicilio;
+  $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-inicio').value = f.inicio_actividades;
+  const nodos = [];
+  for (const amb of ['produccion', 'homologacion']) {
+    const lista = f.puntos_venta.filter(p => p.ambiente === amb);
+    if (!lista.length) continue;
+    nodos.push(el('div', { class:'mut', style:'margin-top:8px' }, amb === 'produccion' ? 'PRODUCCIÓN' : 'HOMOLOGACIÓN (pruebas)' + (amb === f.ambiente ? ' · en uso' : '')));
+    if (amb === f.ambiente && amb === 'produccion') {}
+    for (const p of lista) {
+      const pre = p.predeterminado ? el('span', { class:'good' }, ' ★ predeterminado') : el('button', { type:'button', class:'chip', onclick:() => guardarPV({ ...p, predeterminado:true }) }, 'Hacer predeterminado');
+      nodos.push(el('div', { class:'item' },
+        el('div', {}, el('div', {}, `PV ${p.numero} · ${p.alias || 'sin nombre'}`, pre),
+          el('div', { class:'mut' }, `${p.actividad_codigo} ${p.actividad_nombre}`.trim() || 'sin actividad')),
+        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar')));
+    }
+  }
+  $('pv-lista').replaceChildren(...(nodos.length ? nodos : [el('div', { class:'mut' }, 'Todavía no cargaste puntos de venta.')]));
+}
+async function refrescarMeta() { META = await api('/api/meta'); llenarServicios(); }
+async function guardarPV(d) {
+  const m = $('pv-msg'); m.className = 'mut'; m.textContent = '';
+  try { pintarFicha(await api('/api/pv/guardar', d)); m.className = 'good'; m.textContent = 'Guardado.'; refrescarMeta(); }
+  catch (e) { m.className = 'err'; m.textContent = e.message; }
+}
+$('pv-guardar').onclick = async () => {
+  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked });
+};
+$('fi-guardar').onclick = async () => {
+  const m = $('fi-msg'); m.className = 'mut'; m.textContent = '';
+  try {
+    pintarFicha(await api('/api/ficha', { razon_social:$('fi-razon').value, domicilio:$('fi-dom').value, condicion_iva:$('fi-cond').value, ingresos_brutos:$('fi-iibb').value, inicio_actividades:$('fi-inicio').value }));
+    m.className = 'good'; m.textContent = 'Guardado.';
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
+};
+
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
   try {
@@ -229,7 +304,8 @@ $('r-ver').onclick = async () => {
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const t of ['facturas', 'resumen', 'clientes']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  for (const t of ['facturas', 'resumen', 'clientes', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
 });
 iniciar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));
 </script>
