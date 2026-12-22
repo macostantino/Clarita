@@ -214,3 +214,961 @@ def test_cli_clientes(entorno, capsys):
     assert cli.main(["--config", cfg, "cliente", "agregar", "Mal", "--cuit", "30-50001091-3", "--iva", "ri"]) == 1
     assert cli.main(["--config", cfg, "cliente", "listar"]) == 0
     assert "Acme SA" in capsys.readouterr().out
+
+
+def test_config_database_url(entorno, monkeypatch):
+    from clarita.config import cargar
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert cargar(entorno / "config.ini").database_url == ""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db?sslmode=require")
+    assert cargar(entorno / "config.ini").destino_db.startswith("postgresql://")
+
+
+# --- pedidos con confirmación por código ---
+@pytest.fixture
+def pedidos_env(entorno, monkeypatch):
+    from clarita import pedidos
+
+    monkeypatch.setenv("CLARITA_SECRETO", "x" * 40)
+    monkeypatch.setattr("clarita.mailer.enviar", lambda *a, **k: None)  # el PDF por mail, sin red
+    cfg = cargar(entorno / "config.ini")
+    cfg.email.habilitado, cfg.email.enviar_a = True, "yo@example.com"
+    sesion = SesionFalsa()
+    wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
+    f = Facturador(cfg, wsfe=WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion))
+    f.db.agregar_cliente("José Pérez", 96, 30123456, 5, "jose@example.com")
+    mails = []
+    pedir = lambda monto="150000", **kw: pedidos.pedir(  # noqa: E731
+        cfg, f.db, "jose", monto, enviar=lambda c, d, asunto, cuerpo: mails.append((d, asunto, cuerpo)), **kw
+    )
+    return pedidos, cfg, f, pedir, mails
+
+
+def _codigo(mails):
+    return re.search(r"Código: (\d{6})", mails[-1][2]).group(1)
+
+
+def test_pedido_confirmado_emite(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    assert mails[0][0] == ["yo@example.com"] and "José Pérez" in mails[0][2] and "150,000.00" in mails[0][2]
+    assert f.db.facturas() == []  # todavía no se emitió nada
+    assert _codigo(mails) not in str(f.db.pedido(pid)["codigo_hash"])  # nunca se guarda el código
+    r = pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert r.numero == 42 and f.db.pedido(pid)["estado"] == "emitido"
+    with pytest.raises(pedidos.PedidoError, match="emitido"):  # un código sirve una sola vez
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+
+
+def test_codigo_incorrecto_anula(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    for _ in range(2):
+        with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+            pedidos.confirmar(cfg, f.db, f, pid, "000000" if _codigo(mails) != "000000" else "111111")
+    with pytest.raises(pedidos.PedidoError, match="anulado"):
+        pedidos.confirmar(cfg, f.db, f, pid, "000000" if _codigo(mails) != "000000" else "111111")
+    with pytest.raises(pedidos.PedidoError):  # ni con el código correcto
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.facturas() == []
+
+
+def test_codigo_ligado_al_pedido(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    p1 = pedir("1000")
+    c1 = _codigo(mails)
+    p2 = pedir("2000")
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):  # el código del pedido 1 no sirve en el 2
+        pedidos.confirmar(cfg, f.db, f, p2, c1)
+    f.db.con.execute("UPDATE pedidos SET importe = 999999 WHERE id = ?", (p1,))  # cambiar el monto lo invalida
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+        pedidos.confirmar(cfg, f.db, f, p1, c1)
+
+
+def test_codigo_vencido(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    f.db.actualizar_pedido(pid, vence=1)
+    with pytest.raises(pedidos.PedidoError, match="venció"):
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.pedido(pid)["estado"] == "vencido"
+
+
+def test_topes(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    with pytest.raises(pedidos.PedidoError, match="tope"):
+        pedir("1.000.001")
+    cfg.seguridad.max_facturas_por_dia = 2
+    pedir("1000"), pedir("1000")
+    with pytest.raises(pedidos.PedidoError, match="máximo"):
+        pedir("1000")
+
+
+def test_sin_secreto_o_sin_mail(pedidos_env, monkeypatch):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.email.habilitado = False
+    with pytest.raises(pedidos.PedidoError, match="email"):
+        pedir()
+    cfg.email.habilitado = True
+    monkeypatch.delenv("CLARITA_SECRETO")
+    with pytest.raises(pedidos.PedidoError, match="CLARITA_SECRETO"):
+        pedir()
+
+
+def test_resumen(entorno):
+    db = DB(":memory:")
+    a = db.agregar_cliente("Ana", 96, 1, 5)
+    b = db.agregar_cliente("Beto", 96, 2, 5)
+    n = 0
+    for cid, fecha, imp in [(a.id, "2026-11-10", 100), (a.id, "2026-12-05", 250.5), (b.id, "2026-12-20", 1000), (b.id, "2026-10-01", 7)]:
+        n += 1
+        db.registrar_factura(cliente_id=cid, ambiente="homologacion", fecha=fecha, punto_venta=1, tipo_cbte=11, numero=n, importe=imp, concepto=2, descripcion="x", cae="1", cae_vto="2027-01-01", pdf="")
+    r = db.resumen("2026-11-01", "2026-12-31", "homologacion")
+    assert r["cantidad"] == 3 and r["total"] == Decimal("1350.50")
+    assert [f["cliente"] for f in r["por_cliente"]] == ["Beto", "Ana"]
+    assert db.resumen("2026-11-01", "2026-12-31", "homologacion", a.id)["total"] == Decimal("350.50")
+    assert db.resumen("2026-11-01", "2026-12-31", "produccion")["cantidad"] == 0
+
+
+# --- intérprete de frases ---
+@pytest.mark.parametrize(
+    "frase,cliente,monto,detalle",
+    [
+        ("facturale 50.000 a pedro", "pedro", "50000", None),
+        ("Facturale $150.000,50 a Acme SA por Consultoría de noviembre", "acme sa", "150000.50", "Consultoría de noviembre"),
+        ("facturale 50 mil a pedro", "pedro", "50000", None),
+        ("hacele una factura a ana lopez de 1,5 millones", "ana lopez", "1500000", None),
+        ("emití 80000 para juan perez", "juan perez", "80000", None),
+    ],
+)
+def test_interprete_facturar(frase, cliente, monto, detalle):
+    from clarita.interprete import interpretar
+
+    a = interpretar(frase, date(2026, 12, 21))
+    assert (a.tipo, a.cliente, a.monto, a.detalle) == ("facturar", cliente, Decimal(monto), detalle)
+
+
+@pytest.mark.parametrize(
+    "frase,cliente,desde,hasta",
+    [
+        ("cuánto facturé en noviembre", None, date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuanto le facturé a pedro este año", "pedro", date(2026, 1, 1), date(2026, 12, 21)),
+        ("resumen de acme del 01/11 al 30/11", "acme", date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuánto facturé el mes pasado a ana lopez", "ana lopez", date(2026, 11, 1), date(2026, 11, 30)),
+        ("cuánto facturé", None, date(2026, 12, 1), date(2026, 12, 21)),
+    ],
+)
+def test_interprete_resumen(frase, cliente, desde, hasta):
+    from clarita.interprete import interpretar
+
+    a = interpretar(frase, date(2026, 12, 21))
+    assert (a.tipo, a.cliente, a.desde, a.hasta) == ("resumen", cliente, desde, hasta)
+
+
+@pytest.mark.parametrize("frase", ["", "hola", "facturale a pedro", "facturale 5000", "facturale 0 a pedro"])
+def test_interprete_no_adivina(frase):
+    from clarita.interprete import interpretar
+
+    with pytest.raises(ValueError):
+        interpretar(frase)
+
+
+def test_cli_decir(pedidos_env, monkeypatch, capsys):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    monkeypatch.setattr("clarita.mailer.enviar", lambda c, d, asunto, cuerpo, *a: mails.append((d, asunto, cuerpo)))
+    monkeypatch.setattr(cli, "cargar", lambda ruta: cfg)
+    assert cli.main(["decir", "facturale", "50.000", "a", "jose"]) == 0
+    out = capsys.readouterr().out
+    assert "José Pérez" in out and "50,000.00" in out and "Pedido #" in out
+    assert f.db.facturas() == []  # decir nunca emite: solo pide el código
+    assert cli.main(["decir", "facturale", "50.000", "a", "nadie"]) == 1
+    assert cli.main(["decir", "cuánto", "facturé"]) == 0
+
+
+def test_mailer_resend(tmp_path, monkeypatch):
+    from clarita import mailer
+
+    class R:
+        status_code = 200
+        text = "ok"
+
+    llamadas = []
+
+    class Ses:
+        def post(self, url, json, headers, timeout):
+            llamadas.append((url, json, headers))
+            return R()
+
+    pdf_ = tmp_path / "f.pdf"
+    pdf_.write_bytes(b"%PDF-x")
+    cfg = type("E", (), {"remitente": "Clarita <onboarding@resend.dev>"})()
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    with pytest.raises(mailer.MailError, match="RESEND_API_KEY"):
+        mailer.enviar(cfg, ["a@x.com"], "as", "cu", sesion=Ses())
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    mailer.enviar(cfg, ["a@x.com", "a@x.com", ""], "as", "cu", pdf_, sesion=Ses())
+    url, datos, headers = llamadas[0]
+    assert url == "https://api.resend.com/emails" and headers["Authorization"] == "Bearer re_test"
+    assert datos["to"] == ["a@x.com"] and datos["attachments"][0]["filename"] == "f.pdf"
+    R.status_code, R.text = 403, "domain not verified"
+    with pytest.raises(mailer.MailError, match="403"):
+        mailer.enviar(cfg, ["a@x.com"], "as", "cu", sesion=Ses())
+
+
+# --- página web local ---
+@pytest.fixture
+def web(pedidos_env):
+    from clarita.web import crear_app
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.seguridad.confirmacion = "pantalla"
+    app = crear_app(cfg, f.db, f, 8765)
+    c = app.test_client()
+    html = c.get("/", base_url="http://127.0.0.1:8765").text
+    token = re.search(r'name="token" content="([^"]+)"', html).group(1)
+
+    def post(ruta, datos, tok=token, host="127.0.0.1:8765"):
+        return c.post(ruta, json=datos, headers={"X-Token": tok}, base_url=f"http://{host}")
+
+    return c, post, f, cfg
+
+
+def test_web_protecciones(web):
+    c, post, f, cfg = web
+    assert c.get("/api/meta", base_url="http://evil.example:8765").status_code == 403  # DNS rebinding
+    assert post("/api/decir", {"frase": "cuánto facturé"}, host="evil.example:8765").status_code == 403
+    assert post("/api/decir", {"frase": "cuánto facturé"}, tok="falso").status_code == 403  # sin token
+    r = c.post("/api/decir", json={"frase": "x"}, base_url="http://127.0.0.1:8765")  # sin X-Token
+    assert r.status_code == 403
+    r = c.get("/", base_url="http://127.0.0.1:8765")
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_web_factura_completa(web):
+    c, post, f, cfg = web
+    r = post("/api/decir", {"frase": "facturale 50.000 a jose por Servicios de diciembre"})
+    d = r.get_json()
+    assert r.status_code == 200 and d["tipo"] == "facturar" and d["importe"] == "50000.00"
+    assert f.db.facturas() == []  # decir solo pide; todavía no emitió
+    ok = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
+    assert ok["numero"] == "00003-00000042" and ok["cae"] == "76123456789012"
+    pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765")
+    assert pdf_.status_code == 200 and pdf_.data[:4] == b"%PDF"
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400  # no se emite dos veces
+    lista = c.get("/api/facturas", base_url="http://127.0.0.1:8765").get_json()
+    assert lista[0]["cliente"] == "José Pérez" and lista[0]["importe"] == "50000.0"
+    assert c.get("/factura/999.pdf", base_url="http://127.0.0.1:8765").status_code == 404
+
+
+def test_web_errores_claros_y_resumen(web):
+    c, post, f, cfg = web
+    assert "nadie" in post("/api/decir", {"frase": "facturale 5000 a nadie"}).get_json()["error"]
+    assert "No entendí" in post("/api/decir", {"frase": "hola"}).get_json()["error"]
+    r = post("/api/resumen", {"desde": "2026-12-01", "hasta": "2026-12-31"}).get_json()
+    assert r["cantidad"] == 0 and r["total"] == "0.00"
+    assert post("/api/resumen", {"desde": "", "hasta": ""}).status_code == 400
+
+
+def test_web_clientes(web):
+    c, post, f, cfg = web
+    assert post("/api/clientes", {"nombre": "Acme SA", "tipo": "cuit", "numero": "30-50001091-3", "iva": "ri"}).status_code == 400
+    ok = post("/api/clientes", {"nombre": "Acme SA", "tipo": "cuit", "numero": "30-50001091-2", "iva": "ri", "email": "a@acme.com"})
+    assert ok.status_code == 200
+    nombres = [x["nombre"] for x in c.get("/api/clientes", base_url="http://127.0.0.1:8765").get_json()]
+    assert "Acme SA" in nombres
+
+
+def test_confirmacion_pantalla_solo_homologacion(entorno):
+    from clarita.config import ConfigError
+
+    ini = entorno / "config.ini"
+    txt = ini.read_text().replace("ambiente = homologacion", "ambiente = produccion").replace(
+        "confirmacion = mail", "confirmacion = pantalla"
+    )
+    ini.write_text(txt)
+    with pytest.raises(ConfigError, match="producción"):
+        cargar(ini)
+
+
+# --- firma con clave externa (Google Cloud KMS) ---
+@pytest.fixture
+def clave_kms(tmp_path):
+    """Una clave RSA y su certificado, con una firma 'externa' como la de KMS."""
+    from clarita import kms
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    nombre = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "clarita")])
+    ahora = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(nombre).issuer_name(nombre).public_key(k.public_key())
+        .serial_number(7).not_valid_before(ahora - timedelta(days=1)).not_valid_after(ahora + timedelta(days=30))
+        .sign(k, hashes.SHA256())
+    )
+    return kms.FirmadorLocal(k), cert.public_bytes(serialization.Encoding.PEM)
+
+
+def test_kms_cms_lo_verifica_openssl(clave_kms, tmp_path):
+    from clarita import kms
+
+    firma, cert_pem = clave_kms
+    assert kms.certificado_coincide(cert_pem, firma)
+    cms = kms.firmar_cms(crear_tra("wsfe"), cert_pem, firma)
+    der = tmp_path / "tra.cms"
+    der.write_bytes(base64.b64decode(cms))
+    out = subprocess.run(
+        ["openssl", "smime", "-verify", "-inform", "DER", "-in", str(der), "-noverify"], capture_output=True
+    )
+    assert out.returncode == 0, out.stderr
+    assert b"<service>wsfe</service>" in out.stdout
+    # Alterar el contenido rompe la firma
+    malo = tmp_path / "malo.cms"
+    malo.write_bytes(base64.b64decode(cms).replace(b"<service>wsfe", b"<service>XXXX"))
+    assert subprocess.run(
+        ["openssl", "smime", "-verify", "-inform", "DER", "-in", str(malo), "-noverify"], capture_output=True
+    ).returncode != 0
+
+
+def test_kms_csr_valido(clave_kms, tmp_path):
+    from clarita import kms
+
+    firma, _ = clave_kms
+    (tmp_path / "r.csr").write_text(kms.crear_csr(firma, 20217031924, "Marco Costantino", "clarita"))
+    out = subprocess.run(["openssl", "req", "-verify", "-noout", "-subject", "-in", str(tmp_path / "r.csr")], capture_output=True, text=True)
+    assert out.returncode == 0 and "verify OK" in out.stderr
+    assert "CUIT 20217031924" in out.stdout and "O = Marco Costantino" in out.stdout
+
+
+def test_kms_certificado_de_otra_clave(clave_kms):
+    from clarita import kms
+
+    firma, cert_pem = clave_kms
+    otra = kms.FirmadorLocal(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+    assert not kms.certificado_coincide(cert_pem, otra)
+
+
+def test_wsaa_con_firmador_kms(entorno, clave_kms):
+    from clarita.wsaa import FirmadorKMSCert
+
+    firma, cert_pem = clave_kms
+    cfg = cargar(entorno / "config.ini")
+    sesion = SesionFalsa()
+    wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion, firmador=FirmadorKMSCert(cert_pem, firma))
+    assert wsaa.ticket("wsfe").token == "TOK"  # no lee ningún archivo de clave
+
+
+def test_google_kms_y_federacion():
+    from clarita import kms
+
+    llamadas = []
+
+    class R:
+        def __init__(self, codigo, datos):
+            self.status_code, self._d, self.text = codigo, datos, str(datos)
+
+        def json(self):
+            return self._d
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    local = kms.FirmadorLocal(k)
+    pem_pub = k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    class Ses:
+        def request(self, metodo, url, json=None, headers=None, timeout=None):
+            llamadas.append((metodo, url, headers["Authorization"]))
+            if url.endswith("/publicKey"):
+                return R(200, {"pem": pem_pub, "algorithm": "RSA_SIGN_PKCS1_2048_SHA256"})
+            dig = base64.b64decode(json["digest"]["sha256"])
+            return R(200, {"signature": base64.b64encode(local.firmar_digest(dig)).decode()})
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            llamadas.append(("POST", url, (headers or {}).get("Authorization", "")))
+            if "sts.googleapis.com" in url:
+                assert json["subjectToken"] == "OIDC-VERCEL" and json["audience"] == "//iam/AUD"
+                return R(200, {"access_token": "STS"})
+            return R(200, {"accessToken": "GTOKEN"})
+
+    ses = Ses()
+    tok = kms.token_por_federacion(lambda: "OIDC-VERCEL", "//iam/AUD", "sa@p.iam.gserviceaccount.com", ses)
+    g = kms.FirmadorGoogleKMS("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", tok, ses)
+    assert g.clave_publica_der() == local.clave_publica_der()
+    assert g.firmar_digest(b"\x01" * 32) == local.firmar_digest(b"\x01" * 32)
+    assert tok() == "GTOKEN" and sum(1 for m, u, a in llamadas if "sts." in u) == 1  # el token se reutiliza
+    assert all(a == "Bearer GTOKEN" for m, u, a in llamadas if "cloudkms" in u)
+
+
+# --- botón de pánico ---
+def test_panico_bloquea_todo(web):
+    c, post, f, cfg = web
+    (cfg.carpeta_datos).mkdir(parents=True, exist_ok=True)
+    (cfg.carpeta_datos / "ta_wsfe_homologacion.json").write_text("{}")
+
+    class KMS:
+        apagada = False
+
+        def deshabilitar(self):
+            KMS.apagada = True
+
+    from clarita import panico
+
+    enviados = []
+    res = panico.activar(cfg, f.db, KMS(), enviar=lambda cfg_, dest, asunto, cuerpo: enviados.append((dest, asunto, cuerpo)))
+    assert all(ok for _, ok, _ in res), res
+    assert KMS.apagada and not list(cfg.carpeta_datos.glob("ta_*.json"))
+    assert "PÁNICO" in enviados[0][1] and "ARCA" in enviados[0][2]
+    assert f.db.bloqueado() and f.db.auditoria()[0]["evento"] == "panico"
+    # Nada se emite, ni por el facturador ni por pedidos
+    from clarita.facturador import Bloqueado
+
+    with pytest.raises(Bloqueado):
+        f.facturar("jose", 1000)
+    with pytest.raises(Exception, match="bloqueada"):
+        pedidos_mod = __import__("clarita.pedidos", fromlist=["pedir"])
+        pedidos_mod.pedir(cfg, f.db, "jose", "1000")
+
+
+def test_panico_un_paso_que_falla_no_frena_los_demas(web):
+    c, post, f, cfg = web
+    from clarita import panico
+
+    class KMSroto:
+        def deshabilitar(self):
+            raise RuntimeError("sin permiso")
+
+    def mail_roto(*a, **k):
+        raise RuntimeError("sin red")
+
+    res = dict((n, ok) for n, ok, _ in panico.activar(cfg, f.db, KMSroto(), enviar=mail_roto))
+    assert res["Bloquear la app (no se emite ni se pide nada)"] is True
+    assert res["Apagar la clave en Google KMS"] is False and res["Avisarte por mail"] is False
+    assert f.db.bloqueado()  # igual quedó bloqueada
+
+
+def test_web_panico_y_no_se_deshace_desde_la_pagina(web):
+    c, post, f, cfg = web
+    r = post("/api/panico", {}).get_json()
+    assert r["arca"] and any(p["ok"] for p in r["pasos"])
+    # Bloqueada: todo lo demás se rechaza con 423, incluso con token válido
+    assert post("/api/decir", {"frase": "facturale 1000 a jose"}).status_code == 423
+    assert post("/api/clientes", {"nombre": "X", "tipo": "sin_doc", "iva": "consumidor_final"}).status_code == 423
+    assert c.get("/api/meta", base_url="http://127.0.0.1:8765").get_json()["bloqueado"]
+    # No existe ninguna ruta para desbloquear desde la web
+    assert post("/api/desbloquear", {}).status_code in (404, 423)
+
+
+def test_cli_desbloquear(entorno, monkeypatch, capsys):
+    cfg = cargar(entorno / "config.ini")
+    monkeypatch.setattr(cli, "cargar", lambda ruta: cfg)
+    assert cli.main(["panico"]) == 0
+    assert "ARCA" in capsys.readouterr().out
+    assert cli.main(["desbloquear"]) == 0
+    assert "Desbloqueada" in capsys.readouterr().out
+
+
+def test_kms_deshabilitar():
+    from clarita import kms
+
+    vistos = []
+
+    class R:
+        status_code, text = 200, "{}"
+
+        def json(self):
+            return {}
+
+    class Ses:
+        def request(self, metodo, url, json=None, headers=None, timeout=None):
+            vistos.append((metodo, url, json))
+            return R()
+
+    kms.FirmadorGoogleKMS("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", lambda: "T", Ses()).deshabilitar()
+    assert vistos == [("PATCH", "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1?updateMask=state", {"state": "DISABLED"})]
+
+
+def test_cli_kms_csr(clave_kms, monkeypatch, capsys, tmp_path):
+    from clarita import kms
+
+    firma, _ = clave_kms
+    monkeypatch.setattr(kms, "FirmadorGoogleKMS", lambda version, token: firma)
+    salida = tmp_path / "k.csr"
+    assert cli.main(["kms-csr", "--version", "projects/p/x/1", "--cuit", "20-21703192-4", "--razon-social", "Marco Costantino", "--salida", str(salida)]) == 0
+    assert salida.read_text().startswith("-----BEGIN CERTIFICATE REQUEST-----")
+    assert cli.main(["kms-csr", "--version", "x", "--cuit", "20-21703192-5", "--razon-social", "M"]) == 1  # CUIT inválido
+    monkeypatch.undo()
+    monkeypatch.delenv("GOOGLE_ACCESS_TOKEN", raising=False)
+    assert cli.main(["kms-csr", "--version", "x", "--cuit", "20217031924", "--razon-social", "M"]) == 1  # sin token: error claro
+    assert "GOOGLE_ACCESS_TOKEN" in capsys.readouterr().err
+
+
+# --- ficha y puntos de venta por servicio ---
+def test_ficha_se_siembra_y_elige_por_servicio(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    assert ficha.emisor_actual(cfg, db).cuit == cfg.emisor.cuit  # primera vez: la crea desde config.ini
+    assert [p["numero"] for p in db.puntos_venta("homologacion")] == [3]
+    db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    db.guardar_punto_venta(5, "homologacion", "681098", "Inmobiliarios", "inmobiliario", predeterminado=True)
+    assert ficha.elegir_punto_venta(db, cfg) == 5  # predeterminado
+    assert ficha.elegir_punto_venta(db, cfg, texto="facturale 5000 a pedro profesional") == 4  # por servicio
+    assert ficha.elegir_punto_venta(db, cfg, 3) == 3  # explícito
+    with pytest.raises(ValueError, match="no está en tu ficha"):
+        ficha.elegir_punto_venta(db, cfg, 9)
+    with pytest.raises(ValueError, match="más de un"):
+        ficha.elegir_punto_venta(db, cfg, texto="profesional e inmobiliario")
+
+
+def test_produccion_sin_puntos_de_venta_no_emite(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.emisor_actual(cfg, db)
+    cfg.ambiente = "produccion"  # la ficha solo tiene el punto de venta de pruebas
+    with pytest.raises(ValueError, match="ningún punto de venta de produccion"):
+        ficha.elegir_punto_venta(db, cfg)
+
+
+def test_cuit_distinto_al_de_la_ficha(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.emisor_actual(cfg, db)
+    cfg.emisor.cuit = 30500010912
+    with pytest.raises(ValueError, match="no coincide"):
+        ficha.emisor_actual(cfg, db)
+
+
+def test_pedido_usa_el_punto_de_venta_del_servicio(pedidos_env):
+    from clarita import ficha
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    ficha.sembrar(cfg, f.db)
+    f.db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    pid = pedir("2000", punto_venta=4)
+    assert f.db.pedido(pid)["punto_venta"] == 4 and "Punto de venta: 4" in mails[-1][2]
+    r = pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert r.punto_venta == 4 and f.db.facturas()[0]["punto_venta"] == 4
+    # el punto de venta forma parte de lo que firma el código: cambiarlo lo invalida
+    pid2 = pedir("3000")
+    f.db.actualizar_pedido(pid2, punto_venta=4)
+    with pytest.raises(pedidos.PedidoError, match="incorrecto"):
+        pedidos.confirmar(cfg, f.db, f, pid2, _codigo(mails))
+
+
+def test_migracion_de_pedidos_sin_punto_venta(tmp_path):
+    import sqlite3
+
+    ruta = tmp_path / "viejo.db"
+    con = sqlite3.connect(ruta)
+    con.executescript("CREATE TABLE clientes (id INTEGER PRIMARY KEY); CREATE TABLE pedidos (id INTEGER PRIMARY KEY AUTOINCREMENT, cliente_id INTEGER, importe REAL, detalle TEXT, desde TEXT, hasta TEXT, estado TEXT NOT NULL DEFAULT 'pendiente', codigo_hash TEXT NOT NULL DEFAULT '', vence INTEGER NOT NULL DEFAULT 0, intentos INTEGER NOT NULL DEFAULT 0, factura_numero INTEGER, error TEXT, creado TEXT NOT NULL DEFAULT '');")
+    con.commit(); con.close()
+    db = DB(ruta)  # no debe romper una base creada antes de existir esta columna
+    assert "punto_venta" in [r["name"] for r in db.con.execute("PRAGMA table_info(pedidos)")]
+
+
+def test_web_ficha_y_puntos_de_venta(web):
+    c, post, f, cfg = web
+    ver = lambda: c.get("/api/ficha", base_url="http://127.0.0.1:8765").get_json()  # noqa: E731
+    assert ver()["cuit"] == str(cfg.emisor.cuit)
+    r = post("/api/ficha", {"razon_social": "Marco C.", "domicilio": "Nueva 1", "condicion_iva": "Responsable Monotributo", "ingresos_brutos": "Exento", "inicio_actividades": "01/08/2023", "cuit": "999"})
+    assert r.status_code == 200 and r.get_json()["razon_social"] == "Marco C." and r.get_json()["cuit"] == str(cfg.emisor.cuit)  # el CUIT no se cambia
+    assert post("/api/ficha", {"razon_social": "x", "domicilio": "y", "condicion_iva": "z", "inicio_actividades": "mañana"}).status_code == 400
+    ok = post("/api/pv/guardar", {"numero": 4, "ambiente": "produccion", "alias": "Profesional", "actividad_codigo": "749009", "actividad_nombre": "Actividades profesionales"})
+    assert ok.status_code == 200
+    ok = post("/api/pv/guardar", {"numero": 3, "ambiente": "produccion", "alias": "inmobiliario", "actividad_codigo": "681098", "predeterminado": True}).get_json()
+    pvs = {p["numero"]: p for p in ok["puntos_venta"] if p["ambiente"] == "produccion"}
+    assert pvs[3]["predeterminado"] and not pvs[4]["predeterminado"] and pvs[4]["alias"] == "profesional"
+    assert post("/api/pv/guardar", {"numero": 5, "ambiente": "produccion", "alias": "inmobiliario"}).status_code == 400  # alias repetido
+    assert post("/api/pv/guardar", {"numero": "x", "ambiente": "produccion"}).status_code == 400
+    assert post("/api/pv/guardar", {"numero": 6, "ambiente": "produccion", "actividad_codigo": "abc"}).status_code == 400
+    assert any(e["evento"] == "ficha_editada" for e in f.db.auditoria())
+    # facturar eligiendo el servicio por la frase (en homologación; los de producción no se usan)
+    post("/api/pv/guardar", {"numero": 7, "ambiente": "homologacion", "alias": "profesional"})
+    d = post("/api/decir", {"frase": "facturale 5.000 a jose profesional"}).get_json()
+    assert d["punto_venta"] == 7 and d["servicio"] == "profesional"
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).get_json()["numero"].startswith("00007-")
+
+
+def test_servicio_se_separa_del_cliente(entorno):
+    from clarita import ficha
+
+    cfg = cargar(entorno / "config.ini")
+    db = DB(":memory:")
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(4, "homologacion", "749009", "Profesionales", "profesional")
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez profesional") == ("facturale 5.000 a José Pérez", 4)
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez por profesional") == ("facturale 5.000 a José Pérez por", 4)
+    assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez") == ("facturale 5.000 a José Pérez", None)
+
+
+# --- topes del Monotributo ---
+def _fact(db, fecha, importe, n, amb="homologacion"):
+    c = db.agregar_cliente(f"C{n}", 96, 1000 + n, 5) if not db.clientes() else db.clientes()[0]
+    db.registrar_factura(cliente_id=c.id, ambiente=amb, fecha=fecha, punto_venta=1, tipo_cbte=11, numero=n, importe=importe,
+                         concepto=2, descripcion="x", cae="1", cae_vto="2027-12-31", pdf="")
+
+
+def test_monotributo_colores_y_avisos():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    hoy = d_(2026, 12, 22)
+    s = mt.situacion(esc, "H", [("2026-12-05", 10_000_000)], hoy)
+    assert s["color"] == "verde" and s["avisos"] == [] and s["meses"][-1]["total"] == "10000000.00"
+    assert s["meses"][-1]["porcentaje"] == pytest.approx(10_000_000 / (81924660.37 / 12), rel=1e-3) and len(s["meses"]) == 12
+    # 75 % del tope: amarillo; 92 %: rojo; pasado de la categoría: rojo con sugerencia
+    assert mt.situacion(esc, "H", [("2026-12-05", 61_443_495)], hoy)["color"] == "amarillo"
+    s = mt.situacion(esc, "H", [("2026-12-05", 75_400_000)], hoy)
+    assert s["color"] == "rojo" and "92%" in s["avisos"][0]["texto"]
+    s = mt.situacion(esc, "C", [("2026-12-05", 30_000_000)], hoy)
+    assert s["porcentaje"] > 1 and "recategorizarte a la D" in s["avisos"][0]["texto"]
+    s = mt.situacion(esc, "H", [("2026-12-05", 90_000_000)], hoy)
+    assert "excluido" in s["avisos"][0]["texto"]
+    assert mt.situacion(esc, "", [], hoy)["avisos"][0]["texto"].startswith("Elegí tu categoría")
+
+
+def test_monotributo_ventana_de_12_meses():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    hoy = d_(2026, 12, 22)
+    s = mt.situacion(esc, "H", [("2025-12-31", 999), ("2026-01-01", 100), ("2026-12-22", 50)], hoy)
+    assert s["meses"][0]["mes"] == "2026-01" and s["meses"][-1]["mes"] == "2026-12"
+    assert s["total_12m"] == "150.00"  # lo de diciembre del año pasado ya quedó afuera
+
+
+def test_monotributo_aviso_por_factura():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    s = mt.situacion(esc, "A", [("2026-12-01", 8_000_000)], d_(2026, 12, 22))
+    assert mt.aviso_por_factura(s, 100) is None
+    assert mt.aviso_por_factura(s, 1_000_000)["nivel"] == "amarillo"  # 75 %
+    assert mt.aviso_por_factura(s, 3_000_000)["nivel"] == "rojo" and "superás" in mt.aviso_por_factura(s, 5_000_000)["texto"]
+
+
+def test_monotributo_escala_editable():
+    from clarita import monotributo as mt
+
+    db = DB(":memory:")
+    assert not mt.cargar_escala(db)["editada"]
+    topes = {c: str(10 * (i + 1)) for i, c in enumerate("ABCDEFGH")}
+    mt.guardar_escala(db, "2027-02-01", topes)
+    e = mt.cargar_escala(db)
+    assert e["editada"] and e["topes"]["H"] == "80.00" and e["vigente_desde"] == "2027-02-01"
+    with pytest.raises(ValueError, match="creciendo"):
+        mt.guardar_escala(db, "2027-02-01", {**topes, "B": "5"})
+    with pytest.raises(ValueError, match="A a H"):
+        mt.guardar_escala(db, "2027-02-01", {"A": "1"})
+
+
+def test_web_limites(web):
+    c, post, f, cfg = web
+    hoy = date.today().isoformat()
+    f.db.agregar_cliente("Zeta", 96, 7777, 5)
+    _fact(f.db, hoy, 40_000_000, 90, amb="produccion")  # las de homologación no cuentan
+    _fact(f.db, hoy, 100_000_000, 91)
+    ver = lambda: c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()  # noqa: E731
+    assert ver()["porcentaje"] is None  # sin categoría todavía
+    post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "Resp", "inicio_actividades": "01/08/2023", "categoria": "H"})
+    l = ver()
+    assert l["categoria"] == "H" and l["color"] == "verde" and round(l["porcentaje"], 2) == 0.49 and len(l["meses"]) == 12
+    assert post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "R", "inicio_actividades": "01/08/2023", "categoria": "Z"}).status_code == 400
+    # una factura que lleva al 90 %+ avisa en la tarjeta de confirmación
+    cfg.seguridad.tope_por_factura, cfg.seguridad.max_importe_por_dia = 100_000_000, 1_000_000_000
+    d = post("/api/decir", {"frase": "facturale 35.000.000 a jose"}).get_json()
+    assert d["aviso"]["nivel"] == "rojo" and "92%" in d["aviso"]["texto"]
+    # el tope se puede corregir desde la página
+    topes = {k: v for k, v in l["topes"].items()}
+    topes["H"] = "100000000.00"
+    assert post("/api/limites/escala", {"vigente_desde": "2027-01-01", "topes": topes}).get_json()["escala_editada"] is True
+
+
+def test_monotributo_ventana_como_arca():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    assert mt.ventana(d_(2026, 12, 21)) == (d_(2026, 1, 1), d_(2026, 12, 31), "enero 2027")
+    assert mt.ventana(d_(2026, 7, 1))[:2] == (d_(2026, 1, 1), d_(2026, 12, 31))
+    assert mt.ventana(d_(2026, 3, 10)) == (d_(2025, 7, 1), d_(2026, 6, 30), "julio 2026")
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    s = mt.situacion(esc, "E", [("2026-03-01", 39_841_400), ("2026-06-01", -1_620_000)], d_(2026, 12, 21))
+    assert s["total_12m"] == "38221400.00" and len(s["meses"]) == 12  # el caso real de ARCA: 106 %
+    assert s["porcentaje"] == pytest.approx(1.0609, abs=1e-3) and "recategorizarte a la F" in s["avisos"][0]["texto"]
+    assert s["meses"][-1]["futuro"] is False and s["meses"][0]["mes"] == "2026-01"
+
+
+def test_web_ajustes_de_facturacion(web):
+    c, post, f, cfg = web
+    post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "R", "inicio_actividades": "01/08/2023", "categoria": "E"})
+    anio = date.today().year
+    l = post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "39.841.400", "nota": "antes de Clarita"}).get_json()
+    assert l["total_12m"] == "39841400.00"
+    l = post("/api/limites/ajuste", {"mes": f"{anio}-06", "importe": "-1620000", "nota": "nota de crédito"}).get_json()
+    assert l["total_12m"] == "38221400.00" and l["color"] == "rojo" and len(l["ajustes"]) == 2
+    assert post("/api/limites/ajuste", {"mes": "marzo", "importe": "5"}).status_code == 400
+    assert post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "0"}).status_code == 400
+    assert post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "abc"}).status_code == 400
+    l = post("/api/limites/ajuste/borrar", {"id": l["ajustes"][0]["id"]}).get_json()
+    assert l["total_12m"] == "-1620000.00" and len(l["ajustes"]) == 1
+    from clarita.web import _importe
+
+    assert [str(_importe(x)) for x in ("39.841.400", "4.500.000,50", "-1620000", "1234.56", "$ 2.000")] == [
+        "39841400", "4500000.50", "-1620000", "1234.56", "2000"]
+
+
+# --- agenda de facturación ---
+def test_agenda_fechas_y_avance():
+    from datetime import date as d_
+    from clarita import agenda as ag
+
+    assert ag.sumar_meses(d_(2026, 1, 31), 1, 31) == d_(2026, 2, 28)  # febrero no tiene 31
+    assert ag.sumar_meses(d_(2026, 2, 28), 1, 31) == d_(2026, 3, 31)  # vuelve al 31 cuando se puede
+    assert ag.sumar_meses(d_(2026, 12, 5), 1, 5) == d_(2027, 1, 5)
+    assert ag.siguiente(d_(2026, 12, 5), "unica", 5) is None
+    assert ag.siguiente(d_(2026, 12, 5), "trimestral", 5) == d_(2027, 3, 5)
+
+    db = DB(":memory:")
+    c = db.agregar_cliente("Pedro", 96, 1, 5)
+    i = db.agregar_agenda(c.id, 350000, "Alquiler", None, "mensual", "2026-12-05")
+    hoy = d_(2026, 12, 22)
+    assert ag.estado(db.agenda_item(i), hoy) == "vencida" and ag.estado(db.agenda_item(i), d_(2026, 12, 1)) == "proxima"
+    assert ag.estado(db.agenda_item(i), d_(2026, 11, 1)) == "futura"
+    ag.posponer(db, i, hoy, 3)
+    assert ag.estado(db.agenda_item(i), hoy) == "futura" or ag.estado(db.agenda_item(i), hoy) == "proxima"
+    assert ag.estado(db.agenda_item(i), d_(2026, 12, 25)) == "vencida"
+    with pytest.raises(ag.AgendaError):
+        ag.posponer(db, i, hoy, 99)
+    ag.avanzar(db, i, hoy, emitida=True)  # un solo período: si estaba atrasada, la siguiente sigue vencida
+    it = db.agenda_item(i)
+    assert it["proxima"] == "2027-01-05" and it["ultima"] == "2026-12-22" and it["posponida_hasta"] is None
+    u = db.agregar_agenda(c.id, 1000, None, None, "unica", "2026-12-01")
+    ag.avanzar(db, u, hoy, emitida=True)
+    assert not db.agenda_item(u)["activa"] and ag.estado(db.agenda_item(u), hoy) == "terminada"
+    with pytest.raises(ag.AgendaError, match="mayor a cero"):
+        ag.validar(db, c.id, "0", "mensual", "2026-12-01")
+    with pytest.raises(ag.AgendaError, match="cada cuánto"):
+        ag.validar(db, c.id, "5", "diaria", "2026-12-01")
+    with pytest.raises(LookupError):
+        ag.validar(db, 999, "5", "mensual", "2026-12-01")
+
+
+def test_web_agenda_propone_y_avanza_al_emitir(web):
+    c, post, f, cfg = web
+    cli = f.db.clientes()[0]
+    ayer = (date.today() - timedelta(days=1)).isoformat()
+    a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "350000", "detalle": "Alquiler", "frecuencia": "mensual", "proxima": ayer}).get_json()
+    assert len(a["vencidas"]) == 1 and a["vencidas"][0]["dias"] == -1
+    assert post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "5", "frecuencia": "mensual", "proxima": ayer, "punto_venta": 99}).status_code == 400
+    # proponer NO emite: queda un pedido pendiente que se confirma como cualquier otro
+    d = post("/api/agenda/preparar", {"id": a["vencidas"][0]["id"]}).get_json()
+    assert d["tipo"] == "facturar" and d["importe"] == "350000.0" or d["importe"] == "350000"
+    assert not f.db.facturas(5) or all(x["numero"] for x in f.db.facturas(5))
+    assert f.db.pedido(d["pedido"])["estado"] == "pendiente"
+    r = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
+    assert r["numero"]
+    a = c.get("/api/agenda", base_url="http://127.0.0.1:8765").get_json()
+    assert a["vencidas"] == [] and a["todas"][0]["ultima"] == date.today().isoformat()
+    assert a["todas"][0]["proxima"] > date.today().isoformat()
+    # posponer y omitir
+    a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "10", "frecuencia": "unica", "proxima": ayer}).get_json()
+    nuevo = next(x for x in a["vencidas"])
+    assert post("/api/agenda/posponer", {"id": nuevo["id"], "dias": 2}).get_json()["vencidas"] == []
+    a = post("/api/agenda/omitir", {"id": nuevo["id"]}).get_json()
+    assert next(x for x in a["todas"] if x["id"] == nuevo["id"])["estado"] == "terminada"
+    # un pedido cancelado deja el vencimiento tal cual
+    v = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "7", "frecuencia": "mensual", "proxima": ayer}).get_json()["vencidas"][0]
+    p = post("/api/agenda/preparar", {"id": v["id"]}).get_json()
+    post("/api/cancelar", {"pedido": p["pedido"]})
+    assert any(x["id"] == v["id"] for x in c.get("/api/agenda", base_url="http://127.0.0.1:8765").get_json()["vencidas"])
+    assert post("/api/agenda/borrar", {"id": v["id"]}).status_code == 200
+    # límites en la ficha: fecha de actualización y aviso
+    l = c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()
+    assert l["actualizada"] and l["escala_estado"]["proxima_actualizacion"] and "E" in l["escala_estado"]["verificadas"]
+
+
+# --- versión publicada: acceso por passkey, configuración y PDF en la base ---
+ORIGEN = "https://clarita.test"
+ENV_BASE = {
+    "CLARITA_CUIT": "20123456786", "CLARITA_RAZON_SOCIAL": "M", "CLARITA_DOMICILIO": "D",
+    "DATABASE_URL": "postgresql://u:p@h/db", "CLARITA_ORIGIN": ORIGEN, "CLARITA_SECRETO": "s" * 40,
+    "CLARITA_ENROLL_KEY": "k" * 20, "ARCA_CERT_PEM": "CERT", "ARCA_KEY_PEM": "KEY",
+}
+
+
+def test_config_nube_exige_lo_seguro(tmp_path):
+    from clarita.config import ConfigError, desde_entorno
+
+    cfg, extra = desde_entorno(dict(ENV_BASE), tmp_path)
+    assert cfg.ambiente == "homologacion" and extra["origen"] == ORIGEN and extra["kms"] is None
+    assert (tmp_path / "arca.key").read_text() == "KEY"
+    casos = [
+        ({"DATABASE_URL": ""}, "Faltan variables"),
+        ({"CLARITA_SECRETO": "corto"}, "al menos 32"),
+        ({"CLARITA_ENROLL_KEY": "corta"}, "al menos 16"),
+        ({"CLARITA_ORIGIN": "http://clarita.test"}, "https://"),
+        ({"DATABASE_URL": "sqlite:///x"}, "Postgres"),
+        ({"CLARITA_AMBIENTE": "produccion"}, "KMS"),  # producción sin KMS: la clave no puede ir en una variable
+        ({"ARCA_KEY_PEM": ""}, "Falta la firma"),
+        ({"CLARITA_CONFIRMACION": "pantalla", "CLARITA_AMBIENTE": "produccion", "CLARITA_KMS_VERSION": "v", "CLARITA_ARCA_CERT_PEM": "c", "CLARITA_GCP_AUDIENCIA": "a", "CLARITA_GCP_CUENTA": "c"}, "pantalla"),
+        ({"CLARITA_KMS_VERSION": "v"}, "faltan CLARITA_ARCA_CERT_PEM"),
+    ]
+    for cambio, texto in casos:
+        with pytest.raises(ConfigError, match=texto):
+            desde_entorno({**ENV_BASE, **cambio}, tmp_path)
+    prod, extra = desde_entorno({**ENV_BASE, "CLARITA_AMBIENTE": "produccion", "CLARITA_KMS_VERSION": "projects/p/x/cryptoKeyVersions/1",
+                                 "CLARITA_ARCA_CERT_PEM": "c", "CLARITA_GCP_AUDIENCIA": "a", "CLARITA_GCP_CUENTA": "s@p.iam"}, tmp_path)
+    assert prod.produccion and extra["kms"]["version"].endswith("/1") and prod.seguridad.confirmacion == "mail"
+
+
+@pytest.fixture
+def nube(pedidos_env):
+    from clarita.auth import Acceso
+    from clarita.web import crear_app
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.seguridad.confirmacion = "pantalla"
+    reloj = {"t": datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)}
+    acceso = Acceso(f.db, "clarita.test", ORIGEN, clave_alta="k" * 20, reloj=lambda: reloj["t"])
+    app = crear_app(cfg, f.db, f, acceso=acceso, origen=ORIGEN, cron_secreto="cron-secreto")
+    return app.test_client(), acceso, f, cfg, reloj
+
+
+def _entrar(c, acceso):
+    """Abre una sesión como si hubiera pasado el login (la verificación criptográfica se prueba en el navegador)."""
+    tok = acceso._crear_sesion("test")
+    c.set_cookie("clarita_sesion", tok, domain="clarita.test")
+    return tok
+
+
+def test_nube_sin_sesion_no_se_ve_nada(nube):
+    c, acceso, f, cfg, reloj = nube
+    g = lambda r: c.get(r, base_url=ORIGEN)  # noqa: E731
+    assert g("/api/meta").status_code == 401 and g("/api/facturas").status_code == 401
+    assert g("/factura/1.pdf").status_code == 401 and g("/api/limites").status_code == 401
+    assert g("/").status_code == 200 and "__TOKEN__" not in g("/").text  # la página sola no tiene datos
+    assert g("/api/auth/estado").get_json() == {"autenticado": False, "hay_dispositivos": False}
+    assert c.get("/api/meta", base_url="https://otro.example").status_code == 403  # otro host (URL de preview)
+    assert c.post("/api/decir", json={"frase": "x"}, base_url=ORIGEN).status_code == 401
+    assert "Strict-Transport-Security" in g("/").headers
+
+
+def test_nube_sesion_y_barreras_de_escritura(nube):
+    c, acceso, f, cfg, reloj = nube
+    _entrar(c, acceso)
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 200
+    post = lambda ruta, datos, h=None: c.post(ruta, json=datos, base_url=ORIGEN, headers=({"X-Clarita": "1"} if h is None else h))  # noqa: E731
+    assert post("/api/clientes", {}, h={}).status_code == 403  # sin X-Clarita: parece otra página
+    assert post("/api/cancelar", {"pedido": 1}, h={"X-Clarita": "1", "Origin": "https://evil.example"}).status_code == 403
+    assert c.post("/api/cancelar", data="x", base_url=ORIGEN, headers={"X-Clarita": "1"}).status_code == 415
+    assert post("/api/cancelar", {"pedido": 999}).status_code != 403  # pasa las barreras (el error es otro)
+    # inactividad: a las 2 h sin usarla, se cierra
+    reloj["t"] += timedelta(hours=2, minutes=1)
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 401
+
+
+def test_nube_sesion_vence_a_las_12_horas_y_se_revoca(nube):
+    c, acceso, f, cfg, reloj = nube
+    tok = _entrar(c, acceso)
+    for _ in range(11):  # activa cada hora: no vence por inactividad
+        reloj["t"] += timedelta(hours=1)
+        assert acceso.sesion_valida(tok)
+    reloj["t"] += timedelta(hours=1, minutes=1)
+    assert not acceso.sesion_valida(tok)  # tope absoluto de 12 h
+    tok2 = _entrar(c, acceso)
+    acceso.salir(tok2)
+    assert not acceso.sesion_valida(tok2)
+    tok3 = _entrar(c, acceso)
+    assert acceso.cortar_todo()[0] >= 1 and not acceso.sesion_valida(tok3)
+
+
+def test_nube_alta_con_clave_y_bloqueo_por_intentos(nube):
+    from clarita.auth import AuthError
+
+    c, acceso, f, cfg, reloj = nube
+    for _ in range(5):
+        with pytest.raises(AuthError, match="no es correcta"):
+            acceso.opciones_registro(None, "mala", "1.2.3.4")
+    with pytest.raises(AuthError, match="Demasiados") as e:
+        acceso.opciones_registro(None, "k" * 20, "1.2.3.4")  # ni con la clave buena, ese origen quedó bloqueado
+    assert e.value.codigo == 429
+    assert acceso.opciones_registro(None, "k" * 20, "5.6.7.8")["desafio"]  # otro origen sí
+    reloj["t"] += timedelta(minutes=16)  # la ventana se vence
+    assert acceso.opciones_registro(None, "k" * 20, "1.2.3.4")["desafio"]
+    # con un dispositivo ya registrado, agregar otro exige sesión (la clave de alta ya no alcanza)
+    f.db.agregar_credencial("abc", "pk", 0, "tel", "2026-12-22T12:00:00+00:00")
+    with pytest.raises(AuthError, match="iniciado sesión"):
+        acceso.opciones_registro(None, "k" * 20, "9.9.9.9")
+    tok = acceso._crear_sesion("t")
+    assert acceso.opciones_registro(tok, "", "9.9.9.9")["opciones"]["challenge"]
+    # el desafío sirve una sola vez
+    d = acceso.opciones_login("9.9.9.9")
+    assert f.db.usar_desafio(d["desafio"], "login", "2026-12-22T12:00:00+00:00") and not f.db.usar_desafio(d["desafio"], "login", "2026-12-22T12:00:00+00:00")
+
+
+def test_nube_cron_y_pdf_en_la_base(nube):
+    c, acceso, f, cfg, reloj = nube
+    assert c.get("/api/cron/agenda", base_url=ORIGEN).status_code == 403
+    assert c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer mala"}).status_code == 403
+    r = c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer cron-secreto"})
+    assert r.status_code == 200 and r.get_json()["enviado"] is False
+    # el PDF se sirve desde la base aunque el archivo no exista
+    cli = f.db.clientes()[0]
+    fid = f.db.registrar_factura(cliente_id=cli.id, ambiente="homologacion", fecha="2026-12-22", punto_venta=1, tipo_cbte=11, numero=77,
+                                 importe=1.0, concepto=2, descripcion="x", cae="1", cae_vto="2027-12-31", pdf="/no/existe.pdf", pdf_datos=b"%PDF-1.4 prueba")
+    assert c.get(f"/factura/{fid}.pdf", base_url=ORIGEN).status_code == 401
+    _entrar(c, acceso)
+    r = c.get(f"/factura/{fid}.pdf", base_url=ORIGEN)
+    assert r.status_code == 200 and r.data.startswith(b"%PDF") and r.mimetype == "application/pdf"
+    # el listado de facturas no arrastra los PDF
+    assert "pdf_datos" not in f.db.facturas(1)[0].keys()
+
+
+def test_wsaa_guarda_el_ticket_en_la_base():
+    from clarita.wsaa import AlmacenDB
+
+    db = DB(":memory:")
+    a = AlmacenDB(db)
+    assert a.leer("ta:homologacion:wsfe") is None
+    a.escribir("ta:homologacion:wsfe", '{"x":1}')
+    assert a.leer("ta:homologacion:wsfe") == '{"x":1}'
+    a.escribir("ta:homologacion:wsfe", '{"x":2}')  # actualiza, no duplica
+    assert a.leer("ta:homologacion:wsfe") == '{"x":2}' and db.borrar_sistema("ta:") == 1 and a.leer("ta:homologacion:wsfe") is None
+
+
+def test_entrada_de_vercel_tiene_app_a_la_vista_y_delega(monkeypatch):
+    import ast
+    import importlib.util
+    from pathlib import Path
+
+    from flask import Flask
+
+    ruta = Path(__file__).resolve().parent.parent / "api" / "index.py"
+    # Vercel lo detecta leyendo el código: tiene que haber un `app = Flask(...)` en el nivel superior.
+    arbol = ast.parse(ruta.read_text())
+    assert any(isinstance(n, ast.Assign) and n.targets[0].id == "app" and n.value.func.id == "Flask"
+               for n in arbol.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and hasattr(n.value.func, "id"))
+
+    def cargar():
+        spec = importlib.util.spec_from_file_location("api_index_test", ruta)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    for var in ("CLARITA_CUIT", "DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    sin = cargar().app.test_client().get("/algo")
+    assert sin.status_code == 503 and "Faltan variables de entorno" in sin.get_json()["detalle"]
+
+    real = Flask("real")
+    real.add_url_rule("/hola", "hola", lambda: "desde la app real")
+    monkeypatch.setattr("clarita.nube.crear_aplicacion", lambda: real)
+    m = cargar()
+    r = m.app.test_client().get("/hola")  # los pedidos llegan a la app real, con su ruta intacta
+    assert r.status_code == 200 and r.text == "desde la app real"

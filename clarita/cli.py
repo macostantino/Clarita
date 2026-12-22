@@ -18,6 +18,8 @@ from pathlib import Path
 
 from clarita import tablas
 from clarita.config import ConfigError, cargar
+from clarita.kms import KMSError as _KMSError
+from clarita.pedidos import PedidoError as _PedidoError
 
 
 def _fecha(s: str) -> date:
@@ -64,7 +66,8 @@ def construir_parser() -> argparse.ArgumentParser:
     cert = sub.add_parser("certificado", help="genera la clave privada y el pedido de certificado (CSR)")
     cert.add_argument("--alias", default="clarita")
 
-    sub.add_parser("estado", help="verifica conexión con ARCA y el último número emitido")
+    es = sub.add_parser("estado", help="verifica conexión con ARCA y el último número emitido")
+    es.add_argument("--pv", type=int, help="punto de venta a consultar")
 
     cli = sub.add_parser("cliente", help="administrar clientes")
     csub = cli.add_subparsers(dest="accion", required=True)
@@ -95,8 +98,49 @@ def construir_parser() -> argparse.ArgumentParser:
     f.add_argument("--desde", type=_fecha, help="inicio del período facturado")
     f.add_argument("--hasta", type=_fecha, help="fin del período facturado")
     f.add_argument("--sin-mail", action="store_true")
+    f.add_argument("--pv", type=int, help="punto de venta (si no, el predeterminado de tu ficha)")
     f.add_argument("-y", "--si", action="store_true", help="no pedir confirmación")
 
+    dc = sub.add_parser("decir", help='escribile lo que querés: "facturale 50.000 a pedro" o "cuánto facturé en noviembre"')
+    dc.add_argument("frase", nargs="+")
+
+    r = sub.add_parser("resumen", help="cuánto facturaste entre dos fechas, en total y por cliente")
+    r.add_argument("--desde", type=_fecha, help="por defecto, el 1° del mes")
+    r.add_argument("--hasta", type=_fecha, help="por defecto, hoy")
+    r.add_argument("--cliente", help="nombre, documento o #id")
+
+    pd = sub.add_parser("pedir", help="pide una factura: te llega un código por mail para confirmarla")
+    pd.add_argument("cliente")
+    pd.add_argument("monto")
+    pd.add_argument("--detalle")
+    pd.add_argument("--desde", type=_fecha)
+    pd.add_argument("--hasta", type=_fecha)
+    pd.add_argument("--pv", type=int, help="punto de venta (si no, el predeterminado de tu ficha)")
+    cf = sub.add_parser("confirmar", help="confirma un pedido con el código del mail y emite la factura")
+    cf.add_argument("pedido", type=int)
+    cf.add_argument("--codigo", help="si no lo ponés, te lo pide (así no queda en el historial)")
+    cn = sub.add_parser("cancelar", help="cancela un pedido pendiente")
+    cn.add_argument("pedido", type=int)
+    sub.add_parser("pedidos", help="lista los últimos pedidos")
+
+    w = sub.add_parser("web", help="abre la página de Clarita en tu navegador (sin comandos)")
+    w.add_argument("--puerto", type=int, default=8765)
+    w.add_argument("--sin-navegador", action="store_true")
+
+    kc = sub.add_parser("kms-csr", help="pedido de certificado (CSR) con una clave de Google Cloud KMS")
+    kc.add_argument("--version", required=True, help="projects/.../cryptoKeys/NOMBRE/cryptoKeyVersions/1")
+    kc.add_argument("--cuit", required=True)
+    kc.add_argument("--razon-social", required=True)
+    kc.add_argument("--alias", default="clarita-kms")
+    kc.add_argument("--salida", help="archivo donde guardar el CSR (si no, se muestra en pantalla)")
+
+    sub.add_parser("panico", help="bloquea la app y avisa qué falta cortar en ARCA")
+    sub.add_parser("desbloquear", help="levanta el bloqueo (la clave de KMS se reactiva a mano en Google)")
+
+    sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
+
+    ag = sub.add_parser("agenda", help="vencimientos de facturación; con --avisar manda por mail los que vencen hoy")
+    ag.add_argument("--avisar", action="store_true", help="manda un mail con lo que toca facturar (sirve para una tarea programada)")
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
     h.add_argument("-n", type=int, default=20)
     return ap
@@ -106,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     try:
         return _ejecutar(args)
-    except (ConfigError, ValueError, LookupError) as exc:
+    except (ConfigError, ValueError, LookupError, _PedidoError, _KMSError) as exc:  # FichaError es ValueError
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # errores de ARCA, red, etc.
@@ -117,11 +161,16 @@ def main(argv: list[str] | None = None) -> int:
 def _ejecutar(args) -> int:
     if args.comando == "certificado":
         return _certificado(args)
+    if args.comando == "kms-csr":
+        return _kms_csr(args)
 
     cfg = cargar(args.config)
     from clarita.db import DB
 
-    db = DB(cfg.base_de_datos)
+    if args.comando == "migrar-db":
+        return _migrar_db(cfg)
+
+    db = DB(cfg.destino_db)
 
     if args.comando == "cliente":
         if args.accion == "listar":
@@ -144,6 +193,88 @@ def _ejecutar(args) -> int:
             print(f"Cliente #{args.id} borrado.")
         return 0
 
+    if args.comando == "panico":
+        from clarita import panico
+
+        for n, ok, d in panico.activar(cfg, db, motivo="comando panico"):
+            print(f"[{'OK' if ok else 'FALLÓ'}] {n}: {d}")
+        print("\nFalta lo que solo podés hacer vos en ARCA:\n- " + "\n- ".join(panico.PASOS_ARCA))
+        return 0
+
+    if args.comando == "desbloquear":
+        motivo = db.bloqueado()
+        db.desbloquear()
+        db.auditar("desbloqueo", motivo)
+        print("Desbloqueada." if motivo else "No estaba bloqueada.")
+        return 0
+
+    if args.comando == "web":
+        from clarita.web import servir
+
+        return servir(cfg, db, args.puerto, not args.sin_navegador)
+
+    if args.comando == "decir":
+        from clarita.interprete import interpretar
+
+        from clarita import ficha
+
+        frase_limpia, pv_frase = ficha.detectar_servicio(db, cfg, " ".join(args.frase))
+        a = interpretar(frase_limpia)
+        if a.tipo == "resumen":
+            return _mostrar_resumen(db, cfg, a.desde, a.hasta, a.cliente)
+        from clarita import pedidos
+
+        cliente = db.buscar_cliente(a.cliente)  # si es ambiguo o no existe, avisa antes de pedir nada
+        print(f"Entendí: Factura C a {cliente.nombre} por $ {a.monto:,.2f}" + (f" ({a.detalle})" if a.detalle else ""))
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle, punto_venta=pv_frase)
+        print(f"Pedido #{pid}: te mandé un código por mail. Confirmalo con:  python -m clarita confirmar {pid}")
+        return 0
+
+    if args.comando == "resumen":
+        hoy = date.today()
+        return _mostrar_resumen(db, cfg, args.desde or hoy.replace(day=1), args.hasta or hoy, args.cliente)
+
+    if args.comando in ("pedir", "confirmar", "cancelar", "pedidos"):
+        from clarita import pedidos
+
+        if args.comando == "pedir":
+            pid = pedidos.pedir(cfg, db, args.cliente, args.monto, args.detalle, args.desde, args.hasta, punto_venta=args.pv)
+            print(f"Pedido #{pid} creado. Te mandé un código por mail; confirmalo con:  python -m clarita confirmar {pid}")
+        elif args.comando == "cancelar":
+            pedidos.cancelar(db, args.pedido)
+            print(f"Pedido #{args.pedido} cancelado.")
+        elif args.comando == "pedidos":
+            for p in db.pedidos():
+                print(f"#{p['id']:<4} {p['estado']:<10} {p['cliente']:<28} $ {float(p['importe']):>12,.2f}")
+        else:
+            import getpass
+
+            from clarita.facturador import Facturador
+
+            codigo = args.codigo or getpass.getpass("Código del mail: ")
+            r = pedidos.confirmar(cfg, db, Facturador(cfg, db), args.pedido, codigo)
+            print(f"Factura C {r.punto_venta:05d}-{r.numero:08d} autorizada. CAE {r.cae}\nPDF: {r.pdf}")
+        return 0
+
+    if args.comando == "agenda":
+        from datetime import date as _date
+
+        from clarita import agenda, mailer
+
+        items = agenda.listar(db, _date.today())
+        for i in items:
+            print(f"{i['estado']:<9} {i['proxima']}  {i['cliente']:<28} $ {float(i['importe']):>12,.2f}  {i['frecuencia_texto']}")
+        if not items:
+            print("No hay vencimientos cargados (se cargan desde la página, pestaña Agenda).")
+        vencidas = [i for i in items if i["estado"] == "vencida"]
+        if args.avisar and vencidas:
+            if not (cfg.email.habilitado and cfg.email.enviar_a):
+                print("El mail no está habilitado en config.ini ([email] habilitado = true).")
+                return 1
+            mailer.enviar(cfg.email, [cfg.email.enviar_a], "Clarita: hoy te toca facturar", agenda.texto_aviso(vencidas))
+            print(f"Aviso enviado ({len(vencidas)}).")
+        return 0
+
     if args.comando == "facturas":
         for r in db.facturas(args.n):
             print(
@@ -159,8 +290,11 @@ def _ejecutar(args) -> int:
     if args.comando == "estado":
         print(f"Ambiente: {cfg.ambiente}")
         print("Servidores ARCA:", fact.wsfe.dummy())
-        ultimo = fact.wsfe.ultimo_autorizado(cfg.emisor.punto_venta)
-        print(f"Último Factura C autorizada en PV {cfg.emisor.punto_venta}: {ultimo}")
+        from clarita import ficha
+
+        pv = ficha.elegir_punto_venta(db, cfg, args.pv)
+        ultimo = fact.wsfe.ultimo_autorizado(pv)
+        print(f"Último Factura C autorizada en PV {pv}: {ultimo}")
         return 0
 
     if args.comando == "facturar":
@@ -178,8 +312,9 @@ def _ejecutar(args) -> int:
             desde=args.desde,
             hasta=args.hasta,
             enviar_mail=not args.sin_mail,
+            punto_venta=args.pv,
         )
-        print(f"Factura C {cfg.emisor.punto_venta:05d}-{r.numero:08d} autorizada.")
+        print(f"Factura C {r.punto_venta:05d}-{r.numero:08d} autorizada.")
         print(f"CAE {r.cae} (vence {r.cae_vto:%d/%m/%Y})")
         print(f"PDF: {r.pdf}")
         if r.mail_enviado_a:
@@ -188,6 +323,50 @@ def _ejecutar(args) -> int:
             print(f"Observación ARCA [{cod}]: {msg}")
         return 0
     return 1
+
+
+def _mostrar_resumen(db, cfg, desde, hasta, cliente_texto) -> int:
+    cid = db.buscar_cliente(cliente_texto).id if cliente_texto else None
+    res = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cid)
+    print(f"Facturado del {desde:%d/%m/%Y} al {hasta:%d/%m/%Y} [{cfg.ambiente}]")
+    for f in res["por_cliente"]:
+        print(f"  {f['cliente']:<32} {f['cantidad']:>3} fact.   $ {f['total']:>14,.2f}")
+    print(f"TOTAL: {res['cantidad']} facturas   $ {res['total']:,.2f}")
+    return 0
+
+
+def _kms_csr(args) -> int:
+    """Genera el CSR firmando con KMS. El token de Google viene de GOOGLE_ACCESS_TOKEN."""
+    from clarita import kms
+
+    cuit = args.cuit.replace("-", "").strip()
+    if not tablas.validar_cuit(cuit):
+        raise ValueError(f"El CUIT {args.cuit} no es válido.")
+    firmador = kms.FirmadorGoogleKMS(args.version, kms.token_fijo_desde_entorno)
+    csr = kms.crear_csr(firmador, int(cuit), args.razon_social, args.alias)
+    if args.salida:
+        Path(args.salida).write_text(csr)
+        print(f"Pedido de certificado guardado en {args.salida}")
+    else:
+        print(csr)
+    print("La clave privada NO está en este equipo: vive dentro de Google KMS.", file=sys.stderr)
+    return 0
+
+
+def _migrar_db(cfg) -> int:
+    """Copia clientes y facturas del SQLite local a la base Postgres configurada."""
+    from clarita.db import DB, es_url_postgres, copiar
+
+    if not es_url_postgres(cfg.destino_db):
+        print("Primero configurá database_url en [rutas] de config.ini (o la variable DATABASE_URL).", file=sys.stderr)
+        return 1
+    if not cfg.base_de_datos.exists():
+        print(f"No hay base SQLite en {cfg.base_de_datos}; no hay nada que migrar.")
+        return 0
+    origen, destino = DB(cfg.base_de_datos), DB(cfg.destino_db)
+    n_cli, n_fac = copiar(origen, destino)
+    print(f"Migrados {n_cli} clientes y {n_fac} facturas nuevas a Postgres.")
+    return 0
 
 
 def _certificado(args) -> int:

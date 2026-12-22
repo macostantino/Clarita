@@ -15,6 +15,67 @@ python -m clarita facturar "Juan Pérez" 150000
 
 ---
 
+## Uso diario: la página (sin comandos)
+
+Hacé doble clic en **`iniciar.bat`** (o `python -m clarita web`). Se abre Clarita en tu navegador:
+
+- escribís «facturale 50.000 a pedro» y te muestra qué entendió;
+- confirmás (en homologación con un botón; en producción con el código que te llega por mail);
+- ves tus facturas con el PDF, el resumen por fechas o por cliente, y cargás clientes.
+
+Corre solo en tu computadora (`127.0.0.1`), no se ve desde la red. Para probar sin mail, en `[seguridad]` poné `confirmacion = pantalla`; en producción ese modo está bloqueado.
+
+## Límites del Monotributo
+
+La pestaña **Límites** muestra cuánto facturaste en el período que ARCA usa para la próxima recategorización (enero a diciembre, o julio a junio) contra el tope anual de tu categoría (la elegís en «Mi ficha»), con barra de avance y una grilla mes a mes en verde, amarillo y rojo con su porcentaje. Avisa cuando te acercás (70 % amarillo, 90 % rojo), cuando superás tu categoría y cuando estás cerca del tope máximo de servicios. Además, al pedir una factura te dice cómo te deja respecto del tope.
+
+**Importante:** los topes que trae cargados salen de sitios secundarios, no de ARCA. Confirmalos en arca.gob.ar y corregilos desde la misma pestaña (ARCA los actualiza dos veces por año). Cuenta las facturas de producción de Clarita más los ajustes que cargues a mano en la misma pestaña (lo facturado antes de usar Clarita y las notas de crédito, en negativo). Solo cubre el tope anual de facturación; no controla los otros límites del régimen.
+
+## Agenda de facturación
+
+En la pestaña **Agenda** cargás las facturas que se repiten (cliente, importe, detalle, servicio, cada cuánto y el primer vencimiento). Cuando llega la fecha, arriba de la pantalla principal aparece «Te toca facturar» con tres botones: **Preparar factura**, **Mañana** y **Omitir**. Clarita **nunca emite sola**: «Preparar» arma el pedido y pasa por lo de siempre (topes, aviso del Monotributo y, en producción, el código por mail). Al emitir, el vencimiento pasa al período siguiente; si cancelás, queda como estaba.
+
+`python -m clarita agenda` lista los vencimientos y `python -m clarita agenda --avisar` manda un mail con los que vencen hoy (sirve para una tarea programada de Windows).
+
+## Versión publicada (Vercel + Neon + Google KMS)
+
+La misma app, para usarla desde el teléfono. Cambia el acceso y dónde vive todo:
+
+- **Acceso:** passkeys (Face ID, huella o PIN del teléfono), sin contraseñas. El primer dispositivo se registra con una *clave de alta* (`CLARITA_ENROLL_KEY`); después, agregar otro exige tener sesión. Las sesiones duran 12 h (2 h sin usar), se guardan hasheadas y se cortan todas con el botón de pánico. Intentos fallidos limitados.
+- **Datos:** Postgres (Neon). Los tickets de ARCA y los PDF se guardan en la base (la nube no tiene disco).
+- **Clave de ARCA:** en Google Cloud KMS, sin ninguna clave guardada en Vercel (federación OIDC). En homologación se puede usar `ARCA_CERT_PEM` y `ARCA_KEY_PEM` como variables *Sensitive*; en producción **no se permite**.
+- **Confirmación:** siempre código por mail (Resend). El modo «pantalla» solo existe en homologación.
+- **Agenda:** un cron diario (`/api/cron/agenda`, protegido con `CRON_SECRET`) te manda por mail lo que toca facturar. No emite nada.
+
+Variables de entorno (todas en Vercel; las marcadas con 🔒 como *Sensitive*):
+
+| Variable | Qué es |
+|---|---|
+| `DATABASE_URL` 🔒 | cadena de conexión de Neon (con `?sslmode=require`) |
+| `CLARITA_ORIGIN` | dirección pública, `https://…` (también se usa para aceptar solo ese host) |
+| `CLARITA_SECRETO` 🔒 | texto al azar de 32+ caracteres (firma los códigos del mail) |
+| `CLARITA_ENROLL_KEY` 🔒 | clave de alta del primer dispositivo (16+ caracteres) |
+| `CRON_SECRET` 🔒 | texto al azar; Vercel lo manda al cron |
+| `RESEND_API_KEY` 🔒 | clave de Resend con permiso solo de envío |
+| `CLARITA_CUIT`, `CLARITA_RAZON_SOCIAL`, `CLARITA_DOMICILIO` | tus datos (la ficha se edita después desde la página) |
+| `CLARITA_EMAIL_A` | tu mail, donde llegan los códigos |
+| `CLARITA_AMBIENTE` | `homologacion` (por defecto) o `produccion` |
+| `CLARITA_KMS_VERSION`, `CLARITA_ARCA_CERT_PEM`, `CLARITA_GCP_AUDIENCIA`, `CLARITA_GCP_CUENTA` | firma con KMS (obligatorio en producción) |
+| `ARCA_CERT_PEM`, `ARCA_KEY_PEM` 🔒 | solo homologación sin KMS |
+
+Si falta algo, la página responde 503 y dice qué variable falta. El tope por factura y por día se ajustan con `CLARITA_TOPE_FACTURA`, `CLARITA_MAX_FACTURAS_DIA` y `CLARITA_MAX_IMPORTE_DIA`.
+
+## Botón de pánico
+
+El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:
+
+1. **Bloquea la app**: no se pide ni se emite nada.
+2. **Apaga la clave en Google KMS** (cuando esté configurada): el certificado queda inservible.
+3. **Borra los tickets de acceso a ARCA** guardados.
+4. **Te avisa por mail** y deja constancia en el registro de auditoría.
+
+Lo que **no** puede hacer es borrar tu relación con el servicio en ARCA (requiere tu clave fiscal, que la app nunca tiene): la pantalla te muestra los pasos. **Desbloquear no se puede desde la página**, a propósito: `python -m clarita desbloquear` en tu computadora y, si había KMS, reactivar la clave a mano en la consola de Google.
+
 ## 1. Instalación (una sola vez)
 
 Necesitás Python 3.10 o más nuevo.
@@ -72,6 +133,19 @@ python -m clarita cliente editar 2 --email nuevo@acme.com
 Condiciones frente al IVA (`--iva`), obligatorias para ARCA desde la RG 5616:
 `ri`, `exento`, `consumidor_final`, `monotributo`, `no_categorizado`, `proveedor_exterior`, `cliente_exterior`, `iva_liberado`, `monotributo_social`, `iva_no_alcanzado`, `monotributo_promovido`.
 
+## 3 bis. Base de datos en Postgres (Neon)
+
+Por defecto Clarita guarda todo en un SQLite local (`data/clarita.db`). Para usar Postgres, por ejemplo [Neon](https://neon.tech) (plan gratis):
+
+1. Creá un proyecto en Neon y copiá la **connection string** (`postgresql://...?sslmode=require`).
+2. Pegala en `config.ini`, sección `[rutas]`, como `database_url = ...` (o exportá la variable `DATABASE_URL`, que tiene prioridad). `config.ini` no se sube a GitHub: **nunca pegues esa cadena en el repo ni en un chat**.
+3. Las tablas se crean solas la primera vez. Si ya tenías datos en SQLite:
+   ```bash
+   python -m clarita migrar-db   # copia clientes y facturas; se puede repetir sin duplicar
+   ```
+
+Si ponés `database_url`, el SQLite deja de usarse. Los tests con Postgres corren con `TEST_DATABASE_URL=<base descartable> python -m pytest`.
+
 ## 4. Facturar
 
 ```bash
@@ -85,9 +159,44 @@ python -m clarita facturas                          # últimas facturas emitidas
 - Para servicios, el período facturado es por defecto del 1° del mes a hoy, y el vencimiento de pago es hoy + `dias_vto_pago`.
 - El PDF queda en `facturas/`.
 
-## 5. Mandar el PDF por mail (opcional)
+## 4 bis. Resúmenes y pedidos con confirmación por código
 
-En `config.ini`, sección `[email]`, poné `habilitado = true`. Con Gmail necesitás una [contraseña de aplicación](https://myaccount.google.com/apppasswords) (requiere verificación en dos pasos). Siempre te llega una copia a `enviar_a`; con `enviar_al_cliente = true` también se la manda al mail del cliente.
+```bash
+python -m clarita resumen                                   # del 1° del mes a hoy
+python -m clarita resumen --desde 01/11/2026 --hasta 30/11/2026
+python -m clarita resumen --cliente acme --desde 01/01/2026   # un cliente en particular
+
+python -m clarita pedir acme 250000 --detalle "Consultoría"  # te llega un código por mail
+python -m clarita confirmar 7                                # pide el código y recién ahí emite
+python -m clarita pedidos                                    # estado de los pedidos
+```
+
+El código es de 6 dígitos, vale solo para ese pedido (cliente e importe), vence a los 10 minutos, sirve una vez y se anula tras 3 errores. Los topes (monto por factura, facturas e importe por día) están en `[seguridad]` de `config.ini`. Hace falta `[email] habilitado = true` y la variable de entorno `CLARITA_SECRETO` (texto largo al azar, para firmar los códigos).
+
+### Escribirle lo que querés
+
+```bash
+python -m clarita decir "facturale 50.000 a pedro"
+python -m clarita decir "facturale 80 mil a Acme por Consultoría de noviembre"
+python -m clarita decir "cuánto facturé en noviembre"
+python -m clarita decir "cuánto le facturé a pedro este año"
+```
+
+Las frases se entienden con reglas, sin mandarlas a ningún servicio externo. Si algo es ambiguo (dos clientes que coinciden, falta el monto) te lo dice y no adivina. **«Facturale…» nunca emite**: solo crea el pedido y te manda el código por mail; la factura sale cuando lo confirmás.
+
+## 5. Mandar el PDF y los códigos por mail (opcional)
+
+Se usa [Resend](https://resend.com) (plan gratis). No hace falta ninguna contraseña de mail.
+
+1. Creá una cuenta en Resend con tu mail, entrá a **API Keys** y creá una clave con permiso **"Sending access"**.
+2. Guardala como variable de entorno. En Windows (consola), reemplazando el texto:
+   ```
+   setx RESEND_API_KEY "re_xxxxxxxx"
+   ```
+   Cerrá y abrí la consola. **Nunca la pegues en `config.ini`, en el repo ni en un chat.** Si se filtra, la borrás en Resend y creás otra.
+3. En `config.ini`, sección `[email]`: `habilitado = true` y `enviar_a = tu mail` (el de tu cuenta de Resend).
+
+Con el remitente de prueba (`onboarding@resend.dev`) solo se puede mandar a la dirección de tu cuenta de Resend, que alcanza para vos. Para mandar a tus clientes o a otros usuarios hay que verificar un dominio propio en Resend y cambiar `remitente`.
 
 ## 6. Pasar a producción (facturas reales)
 
@@ -119,6 +228,6 @@ Las pruebas simulan las respuestas de ARCA; no necesitan certificado ni conexió
 | `clarita/wsaa.py` | Firma el ticket de acceso (CMS) y lo guarda en `data/` mientras dure (12 h). |
 | `clarita/wsfe.py` | Último número autorizado, pedido de CAE, consulta de comprobantes. |
 | `clarita/pdf.py` | PDF con el formato de ARCA y el QR (RG 4892). |
-| `clarita/db.py` | SQLite con clientes y facturas emitidas. |
+| `clarita/db.py` | Clientes y facturas emitidas en Postgres (Neon) o SQLite. |
 | `clarita/facturador.py` | Une todo. Si se corta la conexión al pedir el CAE, consulta a ARCA si la factura igual quedó autorizada. |
 | `clarita/cli.py` | Comandos. |

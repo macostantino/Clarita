@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<title>Clarita</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b18; --mut:#6b675e; --line:#e4e1d8; --acc:#1f5fbf; --ok:#1b7a43; --warn:#b5530a; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151513; --card:#1f1f1c; --ink:#efede6; --mut:#a09b8f; --line:#33322d; --acc:#6ea0ff; --ok:#56c283; --warn:#f0a35a; --bad:#ff8a80; } }
+  * { box-sizing: border-box; }
+  html, body { overflow-x: hidden; }
+  body { margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:720px; margin:0 auto; padding:16px 14px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:6px 0 14px; }
+  h1 { font-size:22px; margin:0; letter-spacing:-.01em; }
+  .badge { font-size:12px; font-weight:700; padding:4px 10px; border-radius:99px; border:1px solid currentColor; }
+  .badge.homo { color:var(--warn); } .badge.prod { color:var(--bad); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; }
+  input, select, button, textarea { font:inherit; color:inherit; }
+  input, select { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+  button { padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); cursor:pointer; }
+  button.main { background:var(--acc); color:#fff; border-color:var(--acc); font-weight:600; }
+  button.ok { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .chip { font-size:13px; padding:5px 10px; border-radius:99px; color:var(--mut); }
+  .mut { color:var(--mut); font-size:14px; }
+  .err { color:var(--bad); } .good { color:var(--ok); }
+  .big { font-size:20px; font-weight:700; margin:4px 0 10px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin:16px 0 10px; }
+  .tabs button { flex:1 1 auto; min-width:0; padding:10px 8px; font-size:15px; } .tabs button.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .item { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+  .item:first-child { border-top:0; }
+  .num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:600; }
+  a { color:var(--acc); }
+  label { display:block; font-size:13px; color:var(--mut); margin:10px 0 4px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .hide { display:none; }
+  .verde { background:rgba(27,122,67,.16); } .amarillo { background:rgba(224,160,0,.22); } .rojo { background:rgba(179,38,30,.20); } .gris { background:var(--bg); }
+  .barra { height:14px; border-radius:99px; background:var(--bg); border:1px solid var(--line); overflow:hidden; }
+  .barra > i { display:block; height:100%; } .barra .verde { background:var(--ok); } .barra .amarillo { background:#e0a000; } .barra .rojo { background:var(--bad); }
+  .meses { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:10px; }
+  @media (min-width:560px) { .meses { grid-template-columns:repeat(4,1fr); } }
+  .mes { border-radius:10px; padding:8px; border:1px solid var(--line); font-size:13px; }
+  .mes b { display:block; font-size:16px; } .aviso { border-radius:10px; padding:10px 12px; margin:8px 0; font-weight:600; }
+  .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
+  .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Clarita</h1><span id="amb" class="badge"></span>
+    <button id="salir" class="hide" type="button">Salir</button></header>
+
+  <section id="login" class="card hide">
+    <div class="big">Clarita</div>
+    <p class="mut" id="login-txt"></p>
+    <div id="login-alta" class="hide">
+      <label>Clave de alta (la que pusiste en el servidor)</label>
+      <input id="login-clave" type="password" autocomplete="off">
+      <label>Nombre de este dispositivo</label>
+      <input id="login-nombre" placeholder="ej: iPhone de Marco">
+    </div>
+    <p class="row"><button class="main" id="login-entrar">Entrar con Face ID / huella</button>
+      <button id="login-registrar" class="hide">Registrar este dispositivo</button></p>
+    <div id="login-msg" class="mut"></div>
+  </section>
+  <div id="bloqueo" class="banner hide"></div>
+  <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
+  <div id="agenda-hoy"></div>
+  <div class="card">
+    <form id="f" class="row" autocomplete="off">
+      <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
+      <button class="main" id="enviar">Enviar</button>
+    </form>
+    <div class="row" style="margin-top:10px;align-items:center">
+      <span class="mut" style="white-space:nowrap">Servicio</span>
+      <select id="pv"></select>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div id="res" class="card hide"></div>
+
+  <div class="tabs">
+    <button data-t="facturas" class="on">Facturas</button>
+    <button data-t="resumen">Resumen</button>
+    <button data-t="clientes">Clientes</button>
+    <button data-t="agenda">Agenda</button>
+    <button data-t="limites">Límites</button>
+    <button data-t="ficha">Mi ficha</button>
+  </div>
+
+  <section id="t-facturas" class="card"></section>
+
+  <section id="t-resumen" class="card hide">
+    <div class="grid">
+      <div><label>Desde</label><input type="date" id="r-desde"></div>
+      <div><label>Hasta</label><input type="date" id="r-hasta"></div>
+    </div>
+    <label>Cliente (opcional)</label>
+    <input id="r-cli" placeholder="todos">
+    <p><button class="main" id="r-ver">Ver resumen</button></p>
+    <div id="r-out"></div>
+  </section>
+
+  <section id="t-clientes" class="card hide">
+    <div id="c-lista"></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <strong>Agregar cliente</strong>
+    <label>Nombre o razón social</label><input id="c-nombre">
+    <div class="grid">
+      <div><label>Documento</label>
+        <select id="c-tipo"><option value="dni">DNI</option><option value="cuit">CUIT</option><option value="cuil">CUIL</option><option value="sin_doc">Sin documento</option></select></div>
+      <div><label>Número</label><input id="c-nro" inputmode="numeric"></div>
+    </div>
+    <label>Condición frente al IVA</label><select id="c-iva"></select>
+    <label>Email (opcional)</label><input id="c-email" type="email">
+    <label>Domicilio (opcional)</label><input id="c-dom">
+    <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
+  </section>
+  <section id="t-agenda" class="card hide"></section>
+
+  <section id="t-limites" class="card hide"></section>
+
+  <section id="t-ficha" class="card hide">
+    <strong>Mis datos</strong>
+    <label>CUIT (no se cambia desde acá)</label><input id="fi-cuit" disabled>
+    <label>Razón social</label><input id="fi-razon">
+    <label>Domicilio comercial</label><input id="fi-dom">
+    <label>Condición frente al IVA</label><input id="fi-cond">
+    <label>Categoría de Monotributo (servicios)</label>
+    <select id="fi-cat"><option value="">Sin elegir</option><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option><option>G</option><option>H</option></select>
+    <div class="grid">
+      <div><label>Ingresos Brutos</label><input id="fi-iibb"></div>
+      <div><label>Inicio de actividades</label><input id="fi-inicio" placeholder="dd/mm/aaaa"></div>
+    </div>
+    <p><button class="main" id="fi-guardar">Guardar mis datos</button> <span id="fi-msg" class="mut"></span></p>
+    <div id="fi-lim"></div>
+    <div id="fi-disp"></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <strong>Puntos de venta por servicio</strong>
+    <p class="mut">Cada servicio tiene su punto de venta. Al escribir «facturale 50.000 a pedro inmobiliario», Clarita usa el del servicio que nombrás; si no nombrás ninguno, el predeterminado.</p>
+    <div id="pv-lista"></div>
+    <label>Número de punto de venta</label><input id="pv-num" inputmode="numeric">
+    <div class="grid">
+      <div><label>Ambiente</label><select id="pv-amb"><option value="homologacion">Homologación (pruebas)</option><option value="produccion">Producción</option></select></div>
+      <div><label>Nombre del servicio</label><input id="pv-alias" placeholder="ej: inmobiliario"></div>
+    </div>
+    <div class="grid">
+      <div><label>Código de actividad</label><input id="pv-cod" inputmode="numeric" placeholder="ej: 681098"></div>
+      <div><label>Actividad</label><input id="pv-nom" placeholder="ej: Servicios inmobiliarios"></div>
+    </div>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pv-def" style="width:auto"> Predeterminado de ese ambiente</label>
+    <p><button class="main" id="pv-guardar">Guardar punto de venta</button> <span id="pv-msg" class="mut"></span></p>
+  </section>
+  <button class="panic" id="panico">🛑 PÁNICO: bloquear todo</button>
+</main>
+
+<script>
+const TOKEN = document.querySelector('meta[name=token]').content;
+const $ = (id) => document.getElementById(id);
+const money = (v) => new Intl.NumberFormat('es-AR', { style:'currency', currency:'ARS' }).format(parseFloat(v));
+const fecha = (iso) => iso.split('-').reverse().join('/');
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); }
+  for (const c of kids.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return e;
+}
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method:'POST', headers:{ 'Content-Type':'application/json', 'X-Token':TOKEN, 'X-Clarita':'1' }, body:JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  let d; try { d = await r.json(); } catch { d = { error: 'Respuesta inesperada del programa.' }; }
+  if (r.status === 401 && d.error === 'auth' && !path.startsWith('/api/auth/')) { location.reload(); }
+  if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+  return d;
+}
+function mostrar(nodos) { const r = $('res'); r.replaceChildren(...nodos); r.classList.remove('hide'); }
+
+let META = {};
+async function iniciar() {
+  META = await api('/api/meta');
+  const b = $('amb'); b.textContent = META.ambiente === 'produccion' ? 'PRODUCCIÓN' : 'HOMOLOGACIÓN (pruebas)';
+  b.className = 'badge ' + (META.ambiente === 'produccion' ? 'prod' : 'homo');
+  $('c-iva').replaceChildren(...META.condiciones.map(c => el('option', { value:c.clave }, c.nombre)));
+  $('c-iva').value = 'consumidor_final';
+  const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = hoy.slice(0, 8) + '01';
+  for (const ej of ['facturale 50.000 a ', 'cuánto facturé este mes', 'cuánto facturé el mes pasado'])
+    $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
+  llenarServicios();
+  if (META.bloqueado) marcarBloqueada(META.bloqueado);
+  cargarFacturas(); cargarClientes(); cargarLimites(); cargarAgenda();
+}
+function llenarServicios() {
+  const pvs = META.puntos_venta || [];
+  const def = pvs.find(p => p.predeterminado);
+  $('pv').replaceChildren(el('option', { value:'' }, 'Automático' + (def ? ` (por defecto: ${def.alias || 'PV ' + def.numero})` : '')),
+    ...pvs.map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
+}
+function marcarBloqueada(motivo) {
+  $('bloqueo').textContent = 'CLARITA ESTÁ BLOQUEADA — ' + motivo + '. Para volver a usarla hay que desbloquearla fuera de esta página.';
+  $('bloqueo').classList.remove('hide'); $('enviar').disabled = true; $('frase').disabled = true;
+}
+
+$('panico').onclick = async () => {
+  if (!confirm('¿Bloquear TODO ahora?\n\nSe corta la facturación y se apaga la clave. Para volver a usarla vas a tener que desbloquearla a mano.')) return;
+  try {
+    const d = await api('/api/panico', {});
+    marcarBloqueada('pánico activado');
+    mostrar([el('div', { class:'big err' }, 'Bloqueado'),
+      ...d.pasos.map(p => el('div', { class: p.ok ? 'good' : 'err' }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
+      el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
+      el('ol', {}, ...d.arca.map(x => el('li', {}, x)))]);
+  } catch (e) { mostrar([el('div', { class:'err' }, 'No pude completar el pánico: ' + e.message)]); }
+};
+
+$('f').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const frase = $('frase').value.trim(); if (!frase) return;
+  $('enviar').disabled = true;
+  try {
+    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null });
+    if (d.tipo === 'resumen') { mostrar([el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
+    else pedirConfirmacion(d);
+  } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
+  $('enviar').disabled = false;
+};
+
+function pedirConfirmacion(d) {
+  const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
+  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
+  const msg = el('div', { class:'mut' });
+  const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
+  const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
+  const no = el('button', {}, 'Cancelar');
+  const pantalla = d.confirmacion === 'pantalla';
+  const alerta = d.aviso ? el('div', { class:'aviso ' + d.aviso.nivel }, '⚠ ' + d.aviso.texto) : '';
+  const aviso = pantalla
+    ? el('p', { class:'mut' }, 'Modo de pruebas: se confirma con el botón. En producción te llega un código por mail.')
+    : el('p', { class:'mut' }, 'Te mandé un código por mail. Escribilo para emitir la factura.');
+  ok.onclick = async () => {
+    ok.disabled = no.disabled = true; msg.className = 'mut'; msg.textContent = 'Emitiendo…';
+    try {
+      const r = await api('/api/confirmar', { pedido:d.pedido, codigo:pantalla ? '' : codigo.value });
+      mostrar([el('div', { class:'big good' }, `Factura ${r.numero} autorizada`),
+        el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
+        ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
+        el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
+      $('frase').value = ''; cargarFacturas(); cargarLimites(); cargarAgenda();
+    } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
+  };
+  no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
+  mostrar([titulo, det, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+}
+
+function resumenNodos(d) {
+  const nodos = [el('div', { class:'mut' }, `Del ${fecha(d.desde)} al ${fecha(d.hasta)}`),
+    el('div', { class:'big' }, `${money(d.total)} · ${d.cantidad} factura${d.cantidad === 1 ? '' : 's'}`)];
+  for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
+  if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
+  return nodos;
+}
+
+async function cargarFacturas() {
+  const box = $('t-facturas');
+  try {
+    const fs = await api('/api/facturas');
+    box.replaceChildren(...(fs.length ? fs.map(f => el('div', { class:'item' },
+      el('div', {}, el('div', {}, f.cliente), el('div', { class:'mut' }, `${fecha(f.fecha)} · ${f.numero}`, f.ambiente === 'homologacion' ? ' · prueba' : ''),
+        el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'PDF')),
+      el('div', { class:'num' }, money(f.importe)))) : [el('div', { class:'mut' }, 'Todavía no hay facturas.')]));
+  } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+async function cargarClientes() {
+  try {
+    const cs = await api('/api/clientes');
+    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
+      el('div', {}, el('div', {}, c.nombre), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
+      el('div', { class:'mut' }, '#' + c.id))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
+  } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+const pesos = (v) => money(v);
+
+// ---------- Agenda de facturación ----------
+let EDITANDO = null;
+function cuando(v) { return v.dias < 0 ? `venció hace ${-v.dias} día${v.dias === -1 ? '' : 's'}` : v.dias === 0 ? 'vence hoy' : `vence en ${v.dias} día${v.dias === 1 ? '' : 's'}`; }
+async function prepararAgenda(v) {
+  try { pedirConfirmacion(await api('/api/agenda/preparar', { id:v.id })); window.scrollTo({ top:0, behavior:'smooth' }); }
+  catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
+}
+async function accionAgenda(ruta, cuerpo) { try { await api(ruta, cuerpo); } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); } cargarAgenda(); }
+async function cargarAgenda() {
+  try {
+    const a = await api('/api/agenda');
+    const hoy = $('agenda-hoy');
+    hoy.replaceChildren(...a.vencidas.map(v => el('div', { class:'aviso amarillo', style:'font-weight:500' },
+      el('div', { style:'font-weight:700' }, `📅 Te toca facturar: ${v.cliente} · ${pesos(v.importe)}`),
+      el('div', { class:'mut' }, `${v.detalle ? v.detalle + ' · ' : ''}${v.frecuencia_texto} · ${cuando(v)} (${fecha(v.proxima)})`),
+      el('div', { class:'row', style:'margin-top:8px' },
+        el('button', { class:'ok', type:'button', onclick:() => prepararAgenda(v) }, 'Preparar factura'),
+        el('button', { type:'button', onclick:() => accionAgenda('/api/agenda/posponer', { id:v.id, dias:1 }) }, 'Mañana'),
+        el('button', { type:'button', onclick:() => { if (confirm('¿Omitir este vencimiento? No se factura y pasa al siguiente.')) accionAgenda('/api/agenda/omitir', { id:v.id }); } }, 'Omitir')))));
+    pintarAgenda(a);
+  } catch (e) { $('t-agenda').replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+async function pintarAgenda(a) {
+  const box = $('t-agenda');
+  const clientes = await api('/api/clientes');
+  const nodos = [el('p', { class:'mut' }, 'Cargá las facturas que se repiten. Cuando llega la fecha, Clarita te lo propone arriba: no emite nada hasta que confirmes (en producción, con el código del mail).')];
+  if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos. Agregá el primero abajo.'));
+  for (const v of a.todas) {
+    const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
+    nodos.push(el('div', { class:'item' },
+      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`),
+        el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
+        el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
+      el('div', { class:'row' }, el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado),
+        el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
+        el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
+  }
+  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.nombre)));
+  const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
+  const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
+  const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
+  const prox = el('input', { type:'date' }); prox.value = a.hoy;
+  const msg = el('span', { class:'mut' });
+  const titulo = el('strong', {}, EDITANDO ? 'Editar vencimiento' : 'Nuevo vencimiento');
+  if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = EDITANDO.importe; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
+  const guardar = el('button', { class:'main', type:'button', onclick:async () => {
+    msg.className = 'mut'; msg.textContent = '';
+    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); EDITANDO = null; cargarAgenda(); }
+    catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
+  nodos.push(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), titulo,
+    el('label', {}, 'Cliente'), cli,
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
+    el('label', {}, 'Detalle (opcional)'), det,
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
+    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg));
+  box.replaceChildren(...nodos);
+}
+function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
+
+// ---------- Límites del Monotributo en la ficha ----------
+async function fichaLimites() {
+  const box = $('fi-lim');
+  try {
+    const l = await api('/api/limites');
+    const sel = $('fi-cat'), actual = sel.value;
+    sel.replaceChildren(el('option', { value:'' }, 'Sin elegir'), ...Object.entries(l.topes).map(([c, t]) => el('option', { value:c }, `${c} · hasta ${pesos(t)}`)));
+    sel.value = actual || l.categoria || '';
+    const e = l.escala_estado;
+    const filas = Object.entries(l.topes).map(([c, t]) => el('div', { class:'item', style: c === l.categoria ? 'font-weight:700' : '' },
+      el('div', {}, `Categoría ${c}` + (c === l.categoria ? ' (la tuya)' : '') + (e.verificadas.includes(c) ? ' · confirmada con ARCA' : '')), el('div', {}, pesos(t))));
+    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }),
+      el('strong', {}, 'Límites vigentes del Monotributo (servicios)'),
+      el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)} · Tabla cargada el ${fecha(l.actualizada)} · Próxima actualización de ARCA: ${fecha(e.proxima_actualizacion)}.`),
+      e.aviso ? el('div', { class:'aviso amarillo' }, '⚠ ' + e.aviso) : '',
+      ...filas,
+      el('p', { class:'mut' }, 'Clarita no puede consultar ARCA sola: la escala oficial está en ', el('a', { href:'https://www.arca.gob.ar', target:'_blank', rel:'noopener' }, 'arca.gob.ar'), ' (Monotributo → Categorías). Si cambió, corregila en la pestaña «Límites».'));
+  } catch (err) { box.replaceChildren(el('div', { class:'err' }, err.message)); }
+}
+function ajustesNodos(l) {
+  const caja = el('div', { style:'margin-top:14px' });
+  caja.append(el('strong', {}, 'Facturación fuera de Clarita'),
+    el('p', { class:'mut' }, 'ARCA cuenta TODO lo que emitiste. Acá cargás lo facturado antes de usar Clarita (por mes) y las notas de crédito, que van en negativo. Cargá solo lo que Clarita no emitió, para no contar dos veces.'));
+  for (const a of l.ajustes) caja.append(el('div', { class:'item' }, el('div', {}, `${a.mes} · ${pesos(a.importe)}`, el('div', { class:'mut' }, a.nota)),
+    el('button', { type:'button', onclick:async () => { await api('/api/limites/ajuste/borrar', { id:a.id }); cargarLimites(); } }, 'Borrar')));
+  const mes = el('input', { type:'month' }), imp = el('input', { inputmode:'decimal', placeholder:'ej: 4.500.000 o -1.620.000' }), nota = el('input', { placeholder:'nota (opcional)' }), msg = el('span', { class:'mut' });
+  const ok = el('button', { class:'main', onclick:async () => { msg.className = 'mut'; msg.textContent = ''; try { await api('/api/limites/ajuste', { mes:mes.value, importe:imp.value, nota:nota.value }); cargarLimites(); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Agregar');
+  caja.append(el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Mes'), mes), el('div', {}, el('label', {}, 'Importe'), imp)), el('label', {}, 'Nota'), nota, el('p', {}, ok, ' ', msg));
+  return caja;
+}
+async function cargarLimites() {
+  const box = $('t-limites');
+  try {
+    const l = await api('/api/limites');
+    const chip = $('chip-lim');
+    if (l.porcentaje !== null && l.porcentaje >= l.umbrales.verde_hasta) {
+      chip.className = 'aviso ' + l.color; chip.textContent = `Monotributo: ${Math.round(l.porcentaje * 100)}% del tope (categoría ${l.categoria}) — tocá para ver`;
+      chip.onclick = () => document.querySelector('[data-t=limites]').click();
+    } else chip.className = 'aviso hide';
+    const nodos = [];
+    nodos.push(el('div', { class:'mut' }, `Período de ARCA: ${fecha(l.periodo_desde)} al ${fecha(l.periodo_hasta)} (recategorización de ${l.recategorizacion}).` + (l.ambiente !== 'produccion' ? ' Las facturas de prueba no cuentan.' : '')));
+    if (l.porcentaje !== null) {
+      nodos.push(el('div', { class:'mut' }, `Facturado en el período · categoría ${l.categoria}`),
+        el('div', { class:'big' }, `${pesos(l.total_12m)} de ${pesos(l.tope)} · ${(l.porcentaje * 100).toFixed(1).replace('.', ',')}%`),
+        el('div', { class:'barra' }, el('i', { class:l.color, style:`width:${Math.min(100, l.porcentaje * 100)}%` })),
+        el('div', { class:'mut', style:'margin-top:6px' }, parseFloat(l.restante) >= 0 ? `Te quedan ${pesos(l.restante)} hasta el tope.` : `Superaste el tope por ${pesos(-parseFloat(l.restante))}.`));
+    } else nodos.push(el('div', { class:'big' }, `${pesos(l.total_12m)} facturados en el período`));
+    for (const a of l.avisos) nodos.push(el('div', { class:'aviso ' + a.nivel }, '⚠ ' + a.texto));
+    nodos.push(el('div', { class:'mut', style:'margin-top:12px' }, 'Mes a mes: % del tope anual dividido en 12'),
+      el('div', { class:'meses' }, ...l.meses.map(m => el('div', { class:'mes ' + m.color, style:m.futuro ? 'opacity:.45' : '' }, m.etiqueta, el('b', {}, pesos(m.total)), m.porcentaje === null ? '—' : Math.round(m.porcentaje * 100) + '%'))),
+      el('div', { class:'mut', style:'margin-top:10px' }, `Verde: menos del ${Math.round(l.umbrales.verde_hasta * 100)}% · Amarillo: hasta ${Math.round(l.umbrales.amarillo_hasta * 100)}% · Rojo: ${Math.round(l.umbrales.amarillo_hasta * 100)}% o más.`));
+    nodos.push(ajustesNodos(l));
+    const ent = {}; const form = el('div', { style:'margin-top:14px' });
+    const vig = el('input', { type:'date', value:l.vigente_desde });
+    form.append(el('strong', {}, 'Topes anuales (servicios)'),
+      el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)}. ${l.escala_editada ? 'Cargados por vos.' : 'Valores de referencia tomados de sitios secundarios, NO de ARCA: confirmalos en arca.gob.ar y corregilos acá si difieren.'}`));
+    const g = el('div', { class:'grid' });
+    for (const c of Object.keys(l.topes)) { ent[c] = el('input', { inputmode:'decimal', value:l.topes[c] }); g.append(el('div', {}, el('label', {}, 'Categoría ' + c), ent[c])); }
+    const msg = el('span', { class:'mut' });
+    const guardar = el('button', { class:'main', onclick:async () => { msg.className = 'mut'; msg.textContent = ''; try { await api('/api/limites/escala', { vigente_desde:vig.value, topes:Object.fromEntries(Object.entries(ent).map(([c, i]) => [c, i.value])) }); msg.className = 'good'; msg.textContent = 'Guardado.'; cargarLimites(); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Guardar topes');
+    form.append(g, el('label', {}, 'Vigentes desde'), vig, el('p', {}, guardar, ' ', msg));
+    nodos.push(form);
+    box.replaceChildren(...nodos);
+  } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+function pintarFicha(f) {
+  $('fi-cuit').value = f.cuit; $('fi-razon').value = f.razon_social; $('fi-dom').value = f.domicilio;
+  $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-cat').value = f.categoria || ''; $('fi-inicio').value = f.inicio_actividades;
+  const nodos = [];
+  for (const amb of ['produccion', 'homologacion']) {
+    const lista = f.puntos_venta.filter(p => p.ambiente === amb);
+    if (!lista.length) continue;
+    nodos.push(el('div', { class:'mut', style:'margin-top:8px' }, amb === 'produccion' ? 'PRODUCCIÓN' : 'HOMOLOGACIÓN (pruebas)' + (amb === f.ambiente ? ' · en uso' : '')));
+    if (amb === f.ambiente && amb === 'produccion') {}
+    for (const p of lista) {
+      const pre = p.predeterminado ? el('span', { class:'good' }, ' ★ predeterminado') : el('button', { type:'button', class:'chip', onclick:() => guardarPV({ ...p, predeterminado:true }) }, 'Hacer predeterminado');
+      nodos.push(el('div', { class:'item' },
+        el('div', {}, el('div', {}, `PV ${p.numero} · ${p.alias || 'sin nombre'}`, pre),
+          el('div', { class:'mut' }, `${p.actividad_codigo} ${p.actividad_nombre}`.trim() || 'sin actividad')),
+        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar')));
+    }
+  }
+  $('pv-lista').replaceChildren(...(nodos.length ? nodos : [el('div', { class:'mut' }, 'Todavía no cargaste puntos de venta.')]));
+}
+async function refrescarMeta() { META = await api('/api/meta'); llenarServicios(); }
+async function guardarPV(d) {
+  const m = $('pv-msg'); m.className = 'mut'; m.textContent = '';
+  try { pintarFicha(await api('/api/pv/guardar', d)); m.className = 'good'; m.textContent = 'Guardado.'; refrescarMeta(); }
+  catch (e) { m.className = 'err'; m.textContent = e.message; }
+}
+$('pv-guardar').onclick = async () => {
+  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked });
+};
+$('fi-guardar').onclick = async () => {
+  const m = $('fi-msg'); m.className = 'mut'; m.textContent = '';
+  try {
+    pintarFicha(await api('/api/ficha', { razon_social:$('fi-razon').value, domicilio:$('fi-dom').value, condicion_iva:$('fi-cond').value, ingresos_brutos:$('fi-iibb').value, inicio_actividades:$('fi-inicio').value, categoria:$('fi-cat').value }));
+    cargarLimites();
+    m.className = 'good'; m.textContent = 'Guardado.';
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
+};
+
+$('c-guardar').onclick = async () => {
+  const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
+  try {
+    const d = await api('/api/clientes', { nombre:$('c-nombre').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
+    m.className = 'good'; m.textContent = `Guardado: ${d.nombre}`;
+    for (const i of ['c-nombre', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+    cargarClientes();
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
+};
+
+$('r-ver').onclick = async () => {
+  try {
+    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value });
+    $('r-out').replaceChildren(...resumenNodos(d));
+  } catch (e) { $('r-out').replaceChildren(el('div', { class:'err' }, e.message)); }
+};
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  if (b.dataset.t === 'limites') cargarLimites();
+  if (b.dataset.t === 'agenda') cargarAgenda();
+  if (b.dataset.t === 'ficha') fichaLimites();
+  if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
+});
+// ---------- acceso con passkeys (solo en la versión publicada) ----------
+const b64u = {
+  aBuf: (t) => { t = t.replace(/-/g, '+').replace(/_/g, '/'); const bin = atob(t + '==='.slice((t.length + 3) % 4)); return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer; },
+  deBuf: (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+};
+function opcionesCrear(o) {
+  o.challenge = b64u.aBuf(o.challenge); o.user.id = b64u.aBuf(o.user.id);
+  (o.excludeCredentials || []).forEach(c => c.id = b64u.aBuf(c.id)); return o;
+}
+function opcionesPedir(o) { o.challenge = b64u.aBuf(o.challenge); (o.allowCredentials || []).forEach(c => c.id = b64u.aBuf(c.id)); return o; }
+async function registrarDispositivo(clave, nombre) {
+  const r = await api('/api/auth/registro/opciones', { clave });
+  const c = await navigator.credentials.create({ publicKey: opcionesCrear(r.opciones) });
+  await api('/api/auth/registro/verificar', { desafio: r.desafio, nombre, credencial: {
+    id: c.id, rawId: b64u.deBuf(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults(),
+    authenticatorAttachment: c.authenticatorAttachment || undefined,
+    response: { clientDataJSON: b64u.deBuf(c.response.clientDataJSON), attestationObject: b64u.deBuf(c.response.attestationObject),
+                transports: c.response.getTransports ? c.response.getTransports() : [] } } });
+}
+async function entrarConPasskey() {
+  const r = await api('/api/auth/login/opciones', {});
+  const c = await navigator.credentials.get({ publicKey: opcionesPedir(r.opciones) });
+  await api('/api/auth/login/verificar', { desafio: r.desafio, credencial: {
+    id: c.id, rawId: b64u.deBuf(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults(),
+    response: { clientDataJSON: b64u.deBuf(c.response.clientDataJSON), authenticatorData: b64u.deBuf(c.response.authenticatorData),
+                signature: b64u.deBuf(c.response.signature), userHandle: c.response.userHandle ? b64u.deBuf(c.response.userHandle) : null } } });
+}
+function pantallaIngreso(est) {
+  $('login').classList.remove('hide');
+  for (const id of ['f', 'chips', 'chip-lim', 'agenda-hoy']) { const n = $(id); if (n) (n.closest('.card') || n).classList.add('hide'); }
+  document.querySelector('.tabs').classList.add('hide');
+  $('login-txt').textContent = est.hay_dispositivos
+    ? 'Entrá con Face ID, huella o el PIN de tu teléfono.'
+    : 'Primera vez: registrá este dispositivo con la clave de alta que configuraste en el servidor.';
+  $('login-entrar').classList.toggle('hide', !est.hay_dispositivos);
+  $('login-registrar').classList.toggle('hide', est.hay_dispositivos);
+  $('login-alta').classList.toggle('hide', est.hay_dispositivos);
+  const msg = (t, bad) => { $('login-msg').className = bad ? 'err' : 'mut'; $('login-msg').textContent = t; };
+  const hacer = (fn) => async () => { msg(''); try { await fn(); location.reload(); } catch (e) { msg(e.name === 'NotAllowedError' ? 'Se canceló la verificación.' : e.message, true); } };
+  $('login-entrar').onclick = hacer(entrarConPasskey);
+  $('login-registrar').onclick = hacer(() => registrarDispositivo($('login-clave').value, $('login-nombre').value || 'Mi dispositivo'));
+}
+async function arrancar() {
+  let est = null;
+  try { est = await api('/api/auth/estado'); } catch { est = null; }   // en la versión local esa ruta no existe
+  if (est && !est.autenticado) return pantallaIngreso(est);
+  if (est) { $('salir').classList.remove('hide'); dispositivosPanel(); }
+  await iniciar();
+}
+$('salir').onclick = async () => { try { await api('/api/auth/salir', {}); } catch {} location.reload(); };
+async function dispositivosPanel() {
+  const box = $('fi-disp');
+  async function pintar() {
+    const d = await api('/api/auth/dispositivos');
+    const nombre = el('input', { placeholder:'nombre de este dispositivo' });
+    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Dispositivos autorizados'),
+      el('p', { class:'mut' }, `${d.sesiones} sesión(es) abierta(s). Si perdés un teléfono, revocalo acá o con el botón de pánico.`),
+      ...d.dispositivos.map(x => el('div', { class:'item' }, el('div', {}, x.nombre, el('div', { class:'mut' }, 'desde ' + x.creado.slice(0, 10))),
+        el('button', { type:'button', onclick:async () => { if (confirm('¿Revocar este dispositivo?')) { await api('/api/auth/dispositivos/revocar', { id:x.id }); pintar(); } } }, 'Revocar'))),
+      el('label', {}, 'Agregar este dispositivo'), nombre,
+      el('p', {}, el('button', { type:'button', onclick:async () => { try { await registrarDispositivo('', nombre.value || 'Otro dispositivo'); pintar(); } catch (e) { alert(e.message); } } }, 'Registrar')));
+  }
+  pintar().catch(() => {});
+}
+arrancar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));
+</script>
+</body>
+</html>
