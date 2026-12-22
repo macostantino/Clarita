@@ -139,6 +139,8 @@ def construir_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
 
+    ag = sub.add_parser("agenda", help="vencimientos de facturación; con --avisar manda por mail los que vencen hoy")
+    ag.add_argument("--avisar", action="store_true", help="manda un mail con lo que toca facturar (sirve para una tarea programada)")
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
     h.add_argument("-n", type=int, default=20)
     return ap
@@ -252,6 +254,25 @@ def _ejecutar(args) -> int:
             codigo = args.codigo or getpass.getpass("Código del mail: ")
             r = pedidos.confirmar(cfg, db, Facturador(cfg, db), args.pedido, codigo)
             print(f"Factura C {r.punto_venta:05d}-{r.numero:08d} autorizada. CAE {r.cae}\nPDF: {r.pdf}")
+        return 0
+
+    if args.comando == "agenda":
+        from datetime import date as _date
+
+        from clarita import agenda, mailer
+
+        items = agenda.listar(db, _date.today())
+        for i in items:
+            print(f"{i['estado']:<9} {i['proxima']}  {i['cliente']:<28} $ {float(i['importe']):>12,.2f}  {i['frecuencia_texto']}")
+        if not items:
+            print("No hay vencimientos cargados (se cargan desde la página, pestaña Agenda).")
+        vencidas = [i for i in items if i["estado"] == "vencida"]
+        if args.avisar and vencidas:
+            if not (cfg.email.habilitado and cfg.email.enviar_a):
+                print("El mail no está habilitado en config.ini ([email] habilitado = true).")
+                return 1
+            mailer.enviar(cfg.email, [cfg.email.enviar_a], "Clarita: hoy te toca facturar", agenda.texto_aviso(vencidas))
+            print(f"Aviso enviado ({len(vencidas)}).")
         return 0
 
     if args.comando == "facturas":

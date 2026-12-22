@@ -139,6 +139,15 @@ def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
         db.actualizar_pedido(pedido_id, estado="fallido", error=str(exc)[:500])
         raise
     db.actualizar_pedido(pedido_id, estado="emitido", factura_numero=r.numero)
+    if p["agenda_id"]:  # venía de la agenda: pasa al próximo vencimiento
+        from datetime import date as _date
+
+        from clarita import agenda
+
+        try:
+            agenda.avanzar(db, int(p["agenda_id"]), _date.today(), emitida=True)
+        except Exception as exc:  # la factura ya salió: un problema acá no debe tirarla abajo
+            db.auditar("agenda_error", f"pedido {pedido_id}: {exc}")
     db.auditar("factura_emitida", f"pedido {pedido_id}, número {r.numero}, importe {p['importe']}")
     return r
 

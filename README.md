@@ -31,6 +31,12 @@ La pestaña **Límites** muestra cuánto facturaste en el período que ARCA usa 
 
 **Importante:** los topes que trae cargados salen de sitios secundarios, no de ARCA. Confirmalos en arca.gob.ar y corregilos desde la misma pestaña (ARCA los actualiza dos veces por año). Cuenta las facturas de producción de Clarita más los ajustes que cargues a mano en la misma pestaña (lo facturado antes de usar Clarita y las notas de crédito, en negativo). Solo cubre el tope anual de facturación; no controla los otros límites del régimen.
 
+## Agenda de facturación
+
+En la pestaña **Agenda** cargás las facturas que se repiten (cliente, importe, detalle, servicio, cada cuánto y el primer vencimiento). Cuando llega la fecha, arriba de la pantalla principal aparece «Te toca facturar» con tres botones: **Preparar factura**, **Mañana** y **Omitir**. Clarita **nunca emite sola**: «Preparar» arma el pedido y pasa por lo de siempre (topes, aviso del Monotributo y, en producción, el código por mail). Al emitir, el vencimiento pasa al período siguiente; si cancelás, queda como estaba.
+
+`python -m clarita agenda` lista los vencimientos y `python -m clarita agenda --avisar` manda un mail con los que vencen hoy (sirve para una tarea programada de Windows).
+
 ## Botón de pánico
 
 El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:

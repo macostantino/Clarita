@@ -18,6 +18,9 @@ from decimal import Decimal
 
 # Servicios: categorías A a H (I, J y K son solo para venta de cosas muebles).
 VIGENTE_DESDE_DEFECTO = "2026-08-01"
+ACTUALIZADA_DEFECTO = "2026-12-22"  # cuándo se cargó esta tabla de referencia (no es una consulta a ARCA)
+# Verificado contra la pantalla de ARCA del usuario (22/12/2026): solo el tope de la categoría E.
+VERIFICADAS_DEFECTO = ["E"]
 TOPES_DEFECTO = {
     "A": "12009410.45",
     "B": "17595182.74",
@@ -42,8 +45,10 @@ def cargar_escala(db) -> dict:
     crudo = db.sistema_get(CLAVE)
     if crudo:
         d = json.loads(crudo)
-        return {"vigente_desde": d["vigente_desde"], "topes": d["topes"], "editada": True}
-    return {"vigente_desde": VIGENTE_DESDE_DEFECTO, "topes": dict(TOPES_DEFECTO), "editada": False}
+        return {"vigente_desde": d["vigente_desde"], "topes": d["topes"], "editada": True,
+                "actualizada": d.get("actualizada", "")}
+    return {"vigente_desde": VIGENTE_DESDE_DEFECTO, "topes": dict(TOPES_DEFECTO), "editada": False,
+            "actualizada": ACTUALIZADA_DEFECTO}
 
 
 def guardar_escala(db, vigente_desde: str, topes: dict) -> None:
@@ -62,7 +67,20 @@ def guardar_escala(db, vigente_desde: str, topes: dict) -> None:
     if ordenados != sorted(ordenados):
         raise ValueError("Los topes tienen que ir creciendo de la A a la H.")
     date.fromisoformat(vigente_desde)
-    db.sistema_set(CLAVE, json.dumps({"vigente_desde": vigente_desde, "topes": limpios}))
+    db.sistema_set(CLAVE, json.dumps({"vigente_desde": vigente_desde, "topes": limpios, "actualizada": date.today().isoformat()}))
+
+
+def estado_escala(escala: dict, hoy: date) -> dict:
+    """Qué tan confiable es la tabla cargada. ARCA actualiza los topes en febrero y en agosto."""
+    desde = date.fromisoformat(escala["vigente_desde"])
+    prox = date(hoy.year, 2, 1) if hoy < date(hoy.year, 2, 1) else (date(hoy.year, 8, 1) if hoy < date(hoy.year, 8, 1) else date(hoy.year + 1, 2, 1))
+    r = {"proxima_actualizacion": prox.isoformat(), "aviso": None,
+         "verificadas": [] if escala["editada"] else VERIFICADAS_DEFECTO}
+    if (hoy - desde).days > 190:
+        r["aviso"] = "Estos topes pueden estar vencidos: ARCA los actualiza cada seis meses. Confirmalos en arca.gob.ar."
+    elif not escala["editada"]:
+        r["aviso"] = "Tabla de referencia: solo el tope de la categoría E está confirmado con ARCA. Confirmá el resto."
+    return r
 
 
 def ventana(hoy: date) -> tuple[date, date, str]:

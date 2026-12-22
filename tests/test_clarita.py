@@ -921,3 +921,73 @@ def test_web_ajustes_de_facturacion(web):
 
     assert [str(_importe(x)) for x in ("39.841.400", "4.500.000,50", "-1620000", "1234.56", "$ 2.000")] == [
         "39841400", "4500000.50", "-1620000", "1234.56", "2000"]
+
+
+# --- agenda de facturación ---
+def test_agenda_fechas_y_avance():
+    from datetime import date as d_
+    from clarita import agenda as ag
+
+    assert ag.sumar_meses(d_(2026, 1, 31), 1, 31) == d_(2026, 2, 28)  # febrero no tiene 31
+    assert ag.sumar_meses(d_(2026, 2, 28), 1, 31) == d_(2026, 3, 31)  # vuelve al 31 cuando se puede
+    assert ag.sumar_meses(d_(2026, 12, 5), 1, 5) == d_(2027, 1, 5)
+    assert ag.siguiente(d_(2026, 12, 5), "unica", 5) is None
+    assert ag.siguiente(d_(2026, 12, 5), "trimestral", 5) == d_(2027, 3, 5)
+
+    db = DB(":memory:")
+    c = db.agregar_cliente("Pedro", 96, 1, 5)
+    i = db.agregar_agenda(c.id, 350000, "Alquiler", None, "mensual", "2026-12-05")
+    hoy = d_(2026, 12, 22)
+    assert ag.estado(db.agenda_item(i), hoy) == "vencida" and ag.estado(db.agenda_item(i), d_(2026, 12, 1)) == "proxima"
+    assert ag.estado(db.agenda_item(i), d_(2026, 11, 1)) == "futura"
+    ag.posponer(db, i, hoy, 3)
+    assert ag.estado(db.agenda_item(i), hoy) == "futura" or ag.estado(db.agenda_item(i), hoy) == "proxima"
+    assert ag.estado(db.agenda_item(i), d_(2026, 12, 25)) == "vencida"
+    with pytest.raises(ag.AgendaError):
+        ag.posponer(db, i, hoy, 99)
+    ag.avanzar(db, i, hoy, emitida=True)  # un solo período: si estaba atrasada, la siguiente sigue vencida
+    it = db.agenda_item(i)
+    assert it["proxima"] == "2027-01-05" and it["ultima"] == "2026-12-22" and it["posponida_hasta"] is None
+    u = db.agregar_agenda(c.id, 1000, None, None, "unica", "2026-12-01")
+    ag.avanzar(db, u, hoy, emitida=True)
+    assert not db.agenda_item(u)["activa"] and ag.estado(db.agenda_item(u), hoy) == "terminada"
+    with pytest.raises(ag.AgendaError, match="mayor a cero"):
+        ag.validar(db, c.id, "0", "mensual", "2026-12-01")
+    with pytest.raises(ag.AgendaError, match="cada cuánto"):
+        ag.validar(db, c.id, "5", "diaria", "2026-12-01")
+    with pytest.raises(LookupError):
+        ag.validar(db, 999, "5", "mensual", "2026-12-01")
+
+
+def test_web_agenda_propone_y_avanza_al_emitir(web):
+    c, post, f, cfg = web
+    cli = f.db.clientes()[0]
+    ayer = (date.today() - timedelta(days=1)).isoformat()
+    a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "350000", "detalle": "Alquiler", "frecuencia": "mensual", "proxima": ayer}).get_json()
+    assert len(a["vencidas"]) == 1 and a["vencidas"][0]["dias"] == -1
+    assert post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "5", "frecuencia": "mensual", "proxima": ayer, "punto_venta": 99}).status_code == 400
+    # proponer NO emite: queda un pedido pendiente que se confirma como cualquier otro
+    d = post("/api/agenda/preparar", {"id": a["vencidas"][0]["id"]}).get_json()
+    assert d["tipo"] == "facturar" and d["importe"] == "350000.0" or d["importe"] == "350000"
+    assert not f.db.facturas(5) or all(x["numero"] for x in f.db.facturas(5))
+    assert f.db.pedido(d["pedido"])["estado"] == "pendiente"
+    r = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
+    assert r["numero"]
+    a = c.get("/api/agenda", base_url="http://127.0.0.1:8765").get_json()
+    assert a["vencidas"] == [] and a["todas"][0]["ultima"] == date.today().isoformat()
+    assert a["todas"][0]["proxima"] > date.today().isoformat()
+    # posponer y omitir
+    a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "10", "frecuencia": "unica", "proxima": ayer}).get_json()
+    nuevo = next(x for x in a["vencidas"])
+    assert post("/api/agenda/posponer", {"id": nuevo["id"], "dias": 2}).get_json()["vencidas"] == []
+    a = post("/api/agenda/omitir", {"id": nuevo["id"]}).get_json()
+    assert next(x for x in a["todas"] if x["id"] == nuevo["id"])["estado"] == "terminada"
+    # un pedido cancelado deja el vencimiento tal cual
+    v = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "7", "frecuencia": "mensual", "proxima": ayer}).get_json()["vencidas"][0]
+    p = post("/api/agenda/preparar", {"id": v["id"]}).get_json()
+    post("/api/cancelar", {"pedido": p["pedido"]})
+    assert any(x["id"] == v["id"] for x in c.get("/api/agenda", base_url="http://127.0.0.1:8765").get_json()["vencidas"])
+    assert post("/api/agenda/borrar", {"id": v["id"]}).status_code == 200
+    # límites en la ficha: fecha de actualización y aviso
+    l = c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()
+    assert l["actualizada"] and l["escala_estado"]["proxima_actualizacion"] and "E" in l["escala_estado"]["verificadas"]

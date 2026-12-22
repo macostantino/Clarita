@@ -55,6 +55,7 @@
 
   <div id="bloqueo" class="banner hide"></div>
   <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
+  <div id="agenda-hoy"></div>
   <div class="card">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
@@ -73,6 +74,7 @@
     <button data-t="facturas" class="on">Facturas</button>
     <button data-t="resumen">Resumen</button>
     <button data-t="clientes">Clientes</button>
+    <button data-t="agenda">Agenda</button>
     <button data-t="limites">Límites</button>
     <button data-t="ficha">Mi ficha</button>
   </div>
@@ -105,6 +107,8 @@
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
   </section>
+  <section id="t-agenda" class="card hide"></section>
+
   <section id="t-limites" class="card hide"></section>
 
   <section id="t-ficha" class="card hide">
@@ -120,6 +124,7 @@
       <div><label>Inicio de actividades</label><input id="fi-inicio" placeholder="dd/mm/aaaa"></div>
     </div>
     <p><button class="main" id="fi-guardar">Guardar mis datos</button> <span id="fi-msg" class="mut"></span></p>
+    <div id="fi-lim"></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Puntos de venta por servicio</strong>
     <p class="mut">Cada servicio tiene su punto de venta. Al escribir «facturale 50.000 a pedro inmobiliario», Clarita usa el del servicio que nombrás; si no nombrás ninguno, el predeterminado.</p>
@@ -172,7 +177,7 @@ async function iniciar() {
     $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
   llenarServicios();
   if (META.bloqueado) marcarBloqueada(META.bloqueado);
-  cargarFacturas(); cargarClientes(); cargarLimites();
+  cargarFacturas(); cargarClientes(); cargarLimites(); cargarAgenda();
 }
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
@@ -229,7 +234,7 @@ function pedirConfirmacion(d) {
         el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
         ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
         el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
-      $('frase').value = ''; cargarFacturas(); cargarLimites();
+      $('frase').value = ''; cargarFacturas(); cargarLimites(); cargarAgenda();
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
   };
   no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
@@ -265,6 +270,85 @@ async function cargarClientes() {
 }
 
 const pesos = (v) => money(v);
+
+// ---------- Agenda de facturación ----------
+let EDITANDO = null;
+function cuando(v) { return v.dias < 0 ? `venció hace ${-v.dias} día${v.dias === -1 ? '' : 's'}` : v.dias === 0 ? 'vence hoy' : `vence en ${v.dias} día${v.dias === 1 ? '' : 's'}`; }
+async function prepararAgenda(v) {
+  try { pedirConfirmacion(await api('/api/agenda/preparar', { id:v.id })); window.scrollTo({ top:0, behavior:'smooth' }); }
+  catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
+}
+async function accionAgenda(ruta, cuerpo) { try { await api(ruta, cuerpo); } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); } cargarAgenda(); }
+async function cargarAgenda() {
+  try {
+    const a = await api('/api/agenda');
+    const hoy = $('agenda-hoy');
+    hoy.replaceChildren(...a.vencidas.map(v => el('div', { class:'aviso amarillo', style:'font-weight:500' },
+      el('div', { style:'font-weight:700' }, `📅 Te toca facturar: ${v.cliente} · ${pesos(v.importe)}`),
+      el('div', { class:'mut' }, `${v.detalle ? v.detalle + ' · ' : ''}${v.frecuencia_texto} · ${cuando(v)} (${fecha(v.proxima)})`),
+      el('div', { class:'row', style:'margin-top:8px' },
+        el('button', { class:'ok', type:'button', onclick:() => prepararAgenda(v) }, 'Preparar factura'),
+        el('button', { type:'button', onclick:() => accionAgenda('/api/agenda/posponer', { id:v.id, dias:1 }) }, 'Mañana'),
+        el('button', { type:'button', onclick:() => { if (confirm('¿Omitir este vencimiento? No se factura y pasa al siguiente.')) accionAgenda('/api/agenda/omitir', { id:v.id }); } }, 'Omitir')))));
+    pintarAgenda(a);
+  } catch (e) { $('t-agenda').replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+async function pintarAgenda(a) {
+  const box = $('t-agenda');
+  const clientes = await api('/api/clientes');
+  const nodos = [el('p', { class:'mut' }, 'Cargá las facturas que se repiten. Cuando llega la fecha, Clarita te lo propone arriba: no emite nada hasta que confirmes (en producción, con el código del mail).')];
+  if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos. Agregá el primero abajo.'));
+  for (const v of a.todas) {
+    const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
+    nodos.push(el('div', { class:'item' },
+      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`),
+        el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
+        el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
+      el('div', { class:'row' }, el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado),
+        el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
+        el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
+  }
+  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.nombre)));
+  const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
+  const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
+  const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
+  const prox = el('input', { type:'date' }); prox.value = a.hoy;
+  const msg = el('span', { class:'mut' });
+  const titulo = el('strong', {}, EDITANDO ? 'Editar vencimiento' : 'Nuevo vencimiento');
+  if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = EDITANDO.importe; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
+  const guardar = el('button', { class:'main', type:'button', onclick:async () => {
+    msg.className = 'mut'; msg.textContent = '';
+    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); EDITANDO = null; cargarAgenda(); }
+    catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
+  nodos.push(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), titulo,
+    el('label', {}, 'Cliente'), cli,
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
+    el('label', {}, 'Detalle (opcional)'), det,
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
+    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg));
+  box.replaceChildren(...nodos);
+}
+function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
+
+// ---------- Límites del Monotributo en la ficha ----------
+async function fichaLimites() {
+  const box = $('fi-lim');
+  try {
+    const l = await api('/api/limites');
+    const sel = $('fi-cat'), actual = sel.value;
+    sel.replaceChildren(el('option', { value:'' }, 'Sin elegir'), ...Object.entries(l.topes).map(([c, t]) => el('option', { value:c }, `${c} · hasta ${pesos(t)}`)));
+    sel.value = actual || l.categoria || '';
+    const e = l.escala_estado;
+    const filas = Object.entries(l.topes).map(([c, t]) => el('div', { class:'item', style: c === l.categoria ? 'font-weight:700' : '' },
+      el('div', {}, `Categoría ${c}` + (c === l.categoria ? ' (la tuya)' : '') + (e.verificadas.includes(c) ? ' · confirmada con ARCA' : '')), el('div', {}, pesos(t))));
+    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }),
+      el('strong', {}, 'Límites vigentes del Monotributo (servicios)'),
+      el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)} · Tabla cargada el ${fecha(l.actualizada)} · Próxima actualización de ARCA: ${fecha(e.proxima_actualizacion)}.`),
+      e.aviso ? el('div', { class:'aviso amarillo' }, '⚠ ' + e.aviso) : '',
+      ...filas,
+      el('p', { class:'mut' }, 'Clarita no puede consultar ARCA sola: la escala oficial está en ', el('a', { href:'https://www.arca.gob.ar', target:'_blank', rel:'noopener' }, 'arca.gob.ar'), ' (Monotributo → Categorías). Si cambió, corregila en la pestaña «Límites».'));
+  } catch (err) { box.replaceChildren(el('div', { class:'err' }, err.message)); }
+}
 function ajustesNodos(l) {
   const caja = el('div', { style:'margin-top:14px' });
   caja.append(el('strong', {}, 'Facturación fuera de Clarita'),
@@ -368,8 +452,10 @@ $('r-ver').onclick = async () => {
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const t of ['facturas', 'resumen', 'clientes', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
   if (b.dataset.t === 'limites') cargarLimites();
+  if (b.dataset.t === 'agenda') cargarAgenda();
+  if (b.dataset.t === 'ficha') fichaLimites();
   if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
 });
 iniciar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));

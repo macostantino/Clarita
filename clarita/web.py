@@ -18,7 +18,7 @@ from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_file
 
-from clarita import ficha, monotributo, panico, pedidos, tablas
+from clarita import agenda, ficha, monotributo, panico, pedidos, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -96,6 +96,8 @@ def _limites_json(cfg, db) -> dict:
         ambiente=cfg.ambiente,
         topes=escala["topes"],
         escala_editada=escala["editada"],
+        actualizada=escala["actualizada"],
+        escala_estado=monotributo.estado_escala(escala, hoy),
         umbrales={"verde_hasta": monotributo.VERDE_HASTA, "amarillo_hasta": monotributo.AMARILLO_HASTA},
     )
     return sit
@@ -194,20 +196,95 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         if sel and pv_frase and int(sel) != pv_frase:
             raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
         pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase)  # por servicio o predeterminado
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle, punto_venta=pv)
+        return armar_pedido(cliente, a.monto, a.detalle, pv)
+
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None):
+        """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
+        if agenda_id:
+            db.actualizar_pedido(pid, agenda_id=agenda_id)
         alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
-        aviso = monotributo.aviso_por_factura(_limites_json(cfg, db), a.monto)
         return {
-            "aviso": aviso,
+            "aviso": monotributo.aviso_por_factura(_limites_json(cfg, db), monto),
             "punto_venta": pv,
             "servicio": alias or "",
             "tipo": "facturar",
             "pedido": pid,
             "cliente": cliente.nombre,
-            "importe": str(a.monto),
-            "detalle": a.detalle,
+            "importe": str(monto),
+            "detalle": detalle,
             "confirmacion": cfg.seguridad.confirmacion,
         }
+
+    def _agenda_json():
+        hoy = date.today()
+        todas = agenda.listar(db, hoy)
+        return {
+            "hoy": hoy.isoformat(),
+            "vencidas": [x for x in todas if x["estado"] == "vencida"],
+            "proximas": [x for x in todas if x["estado"] == "proxima"],
+            "todas": todas,
+            "frecuencias": [{"clave": k, "nombre": v[0]} for k, v in agenda.FRECUENCIAS.items()],
+        }
+
+    @app.get("/api/agenda")
+    @api
+    def agenda_ver():
+        return _agenda_json()
+
+    @app.post("/api/agenda/guardar")
+    @api
+    def agenda_guardar():
+        d = request.json or {}
+        v = agenda.validar(db, d.get("cliente_id"), d.get("importe"), d.get("frecuencia"), d.get("proxima"), d.get("detalle"))
+        pv = int(d["punto_venta"]) if d.get("punto_venta") else None
+        if pv and pv not in [p["numero"] for p in db.puntos_venta(cfg.ambiente)]:
+            raise ValueError(f"El punto de venta {pv} no está en tu ficha para {cfg.ambiente}.")
+        campos = dict(cliente_id=v["cliente_id"], importe=float(v["importe"]), detalle=v["detalle"], punto_venta=pv,
+                      frecuencia=v["frecuencia"], proxima=v["proxima"].isoformat())
+        if d.get("id"):
+            db.agenda_item(int(d["id"]))
+            db.actualizar_agenda(int(d["id"]), **campos, posponida_hasta=None, activa=1)
+        else:
+            db.agregar_agenda(v["cliente_id"], v["importe"], v["detalle"], pv, v["frecuencia"], campos["proxima"])
+        db.auditar("agenda_guardada", f"cliente {v['cliente_id']} {v['importe']} {v['frecuencia']}")
+        return _agenda_json()
+
+    @app.post("/api/agenda/borrar")
+    @api
+    def agenda_borrar():
+        db.borrar_agenda(int((request.json or {}).get("id", 0)))
+        return _agenda_json()
+
+    @app.post("/api/agenda/posponer")
+    @api
+    def agenda_posponer():
+        d = request.json or {}
+        db.agenda_item(int(d.get("id", 0)))
+        agenda.posponer(db, int(d["id"]), date.today(), int(d.get("dias", 1)))
+        return _agenda_json()
+
+    @app.post("/api/agenda/omitir")
+    @api
+    def agenda_omitir():
+        i = int((request.json or {}).get("id", 0))
+        db.agenda_item(i)
+        agenda.avanzar(db, i, date.today(), emitida=False)
+        db.auditar("agenda_omitida", f"vencimiento {i}")
+        return _agenda_json()
+
+    @app.post("/api/agenda/preparar")
+    @api
+    def agenda_preparar():
+        """Propone la factura del vencimiento: queda pendiente y se confirma como cualquier otra."""
+        d = request.json or {}
+        item = db.agenda_item(int(d.get("id", 0)))
+        if not item["activa"]:
+            raise ValueError("Ese vencimiento ya terminó.")
+        cliente = db.cliente(item["cliente_id"])
+        monto = Decimal(str(d["importe"])) if d.get("importe") else Decimal(str(item["importe"]))
+        pv = ficha.elegir_punto_venta(db, cfg, item["punto_venta"])
+        return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"])
 
     @app.post("/api/confirmar")
     @api
