@@ -123,9 +123,19 @@ python -m clarita decir "cuánto le facturé a pedro este año"
 
 Las frases se entienden con reglas, sin mandarlas a ningún servicio externo. Si algo es ambiguo (dos clientes que coinciden, falta el monto) te lo dice y no adivina. **«Facturale…» nunca emite**: solo crea el pedido y te manda el código por mail; la factura sale cuando lo confirmás.
 
-## 5. Mandar el PDF por mail (opcional)
+## 5. Mandar el PDF y los códigos por mail (opcional)
 
-En `config.ini`, sección `[email]`, poné `habilitado = true`. Con Gmail necesitás una [contraseña de aplicación](https://myaccount.google.com/apppasswords) (requiere verificación en dos pasos). Siempre te llega una copia a `enviar_a`; con `enviar_al_cliente = true` también se la manda al mail del cliente.
+Se usa [Resend](https://resend.com) (plan gratis). No hace falta ninguna contraseña de mail.
+
+1. Creá una cuenta en Resend con tu mail, entrá a **API Keys** y creá una clave con permiso **"Sending access"**.
+2. Guardala como variable de entorno. En Windows (consola), reemplazando el texto:
+   ```
+   setx RESEND_API_KEY "re_xxxxxxxx"
+   ```
+   Cerrá y abrí la consola. **Nunca la pegues en `config.ini`, en el repo ni en un chat.** Si se filtra, la borrás en Resend y creás otra.
+3. En `config.ini`, sección `[email]`: `habilitado = true` y `enviar_a = tu mail` (el de tu cuenta de Resend).
+
+Con el remitente de prueba (`onboarding@resend.dev`) solo se puede mandar a la dirección de tu cuenta de Resend, que alcanza para vos. Para mandar a tus clientes o a otros usuarios hay que verificar un dominio propio en Resend y cambiar `remitente`.
 
 ## 6. Pasar a producción (facturas reales)
 

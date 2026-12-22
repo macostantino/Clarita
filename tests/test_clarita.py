@@ -384,3 +384,33 @@ def test_cli_decir(pedidos_env, monkeypatch, capsys):
     assert f.db.facturas() == []  # decir nunca emite: solo pide el código
     assert cli.main(["decir", "facturale", "50.000", "a", "nadie"]) == 1
     assert cli.main(["decir", "cuánto", "facturé"]) == 0
+
+
+def test_mailer_resend(tmp_path, monkeypatch):
+    from clarita import mailer
+
+    class R:
+        status_code = 200
+        text = "ok"
+
+    llamadas = []
+
+    class Ses:
+        def post(self, url, json, headers, timeout):
+            llamadas.append((url, json, headers))
+            return R()
+
+    pdf_ = tmp_path / "f.pdf"
+    pdf_.write_bytes(b"%PDF-x")
+    cfg = type("E", (), {"remitente": "Clarita <onboarding@resend.dev>"})()
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    with pytest.raises(mailer.MailError, match="RESEND_API_KEY"):
+        mailer.enviar(cfg, ["a@x.com"], "as", "cu", sesion=Ses())
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    mailer.enviar(cfg, ["a@x.com", "a@x.com", ""], "as", "cu", pdf_, sesion=Ses())
+    url, datos, headers = llamadas[0]
+    assert url == "https://api.resend.com/emails" and headers["Authorization"] == "Bearer re_test"
+    assert datos["to"] == ["a@x.com"] and datos["attachments"][0]["filename"] == "f.pdf"
+    R.status_code, R.text = 403, "domain not verified"
+    with pytest.raises(mailer.MailError, match="403"):
+        mailer.enviar(cfg, ["a@x.com"], "as", "cu", sesion=Ses())

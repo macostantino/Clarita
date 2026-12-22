@@ -25,10 +25,6 @@ class Emisor:
 @dataclass
 class Email:
     habilitado: bool
-    smtp_host: str
-    smtp_puerto: int
-    usuario: str
-    contrasena: str
     remitente: str
     enviar_a: str
     enviar_al_cliente: bool
@@ -107,11 +103,7 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
         m = cp["email"] if cp.has_section("email") else configparser.SectionProxy(cp, "email")
         email = Email(
             habilitado=_bool(m.get("habilitado", "false")),
-            smtp_host=m.get("smtp_host", "smtp.gmail.com"),
-            smtp_puerto=int(m.get("smtp_puerto", "465")),
-            usuario=m.get("usuario", ""),
-            contrasena=m.get("contrasena", ""),
-            remitente=m.get("remitente", m.get("usuario", "")),
+            remitente=m.get("remitente", "Clarita <onboarding@resend.dev>"),
             enviar_a=m.get("enviar_a", ""),
             enviar_al_cliente=_bool(m.get("enviar_al_cliente", "false")),
         )
