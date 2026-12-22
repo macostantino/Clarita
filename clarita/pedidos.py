@@ -37,6 +37,9 @@ def _hash(pedido_id: int, cliente_id: int, importe, codigo: str) -> str:
 
 def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None) -> int:
     """Registra el pedido como pendiente y manda el código por mail. Devuelve el id del pedido."""
+    motivo = db.bloqueado()
+    if motivo:
+        raise PedidoError(f"Clarita está bloqueada ({motivo}).")
     pantalla = cfg.seguridad.confirmacion == "pantalla"
     enviar = enviar or mailer.enviar
     if not pantalla:
@@ -130,6 +133,7 @@ def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
         db.actualizar_pedido(pedido_id, estado="fallido", error=str(exc)[:500])
         raise
     db.actualizar_pedido(pedido_id, estado="emitido", factura_numero=r.numero)
+    db.auditar("factura_emitida", f"pedido {pedido_id}, número {r.numero}, importe {p['importe']}")
     return r
 
 

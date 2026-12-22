@@ -51,6 +51,10 @@ def parsear_monto(texto: str | int | float | Decimal) -> Decimal:
     return valor.quantize(Decimal("0.01"))
 
 
+class Bloqueado(Exception):
+    pass
+
+
 class Facturador:
     def __init__(self, cfg: Config, db: DB | None = None, wsfe: WSFE | None = None):
         self.cfg = cfg
@@ -72,6 +76,9 @@ class Facturador:
         enviar_mail: bool = True,
     ) -> Resultado:
         cfg = self.cfg
+        motivo = self.db.bloqueado()
+        if motivo:
+            raise Bloqueado(f"Clarita está bloqueada ({motivo}). No se emite nada hasta que la desbloquees.")
         cliente = self.db.buscar_cliente(cliente_texto)
         importe = parsear_monto(monto)
         if cliente.doc_tipo == 99 and importe >= TOPE_CONSUMIDOR_FINAL_SIN_IDENTIFICAR:

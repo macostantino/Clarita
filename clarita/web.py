@@ -17,7 +17,7 @@ from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_file
 
-from clarita import pedidos, tablas
+from clarita import panico, pedidos, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -53,7 +53,7 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
     }
 
 
-def crear_app(cfg, db, fact, puerto: int = 8765) -> Flask:
+def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
     app = Flask(__name__)
     token = secrets.token_urlsafe(32)
     hosts = {f"127.0.0.1:{puerto}", f"localhost:{puerto}"}
@@ -67,6 +67,9 @@ def crear_app(cfg, db, fact, puerto: int = 8765) -> Flask:
                 abort(403)
             if not request.is_json:
                 abort(415)
+            # Bloqueada: lo único que se acepta es repetir el pánico.
+            if db.bloqueado() and request.path != "/api/panico":
+                return jsonify(error=f"Clarita está bloqueada ({db.bloqueado()}). Hay que desbloquearla fuera de la página."), 423
 
     @app.after_request
     def cabeceras(resp):
@@ -103,6 +106,17 @@ def crear_app(cfg, db, fact, puerto: int = 8765) -> Flask:
             "emisor": cfg.emisor.razon_social,
             "condiciones": [{"clave": k, "nombre": v[1]} for k, v in tablas.CONDICIONES_IVA.items()],
             "hoy": date.today().isoformat(),
+            "bloqueado": db.bloqueado(),
+            "kms": kms is not None,
+        }
+
+    @app.post("/api/panico")
+    @api
+    def boton_panico():
+        res = panico.activar(cfg, db, kms)
+        return {
+            "pasos": [{"paso": n, "ok": ok, "detalle": d} for n, ok, d in res],
+            "arca": panico.PASOS_ARCA,
         }
 
     @app.post("/api/decir")
@@ -213,10 +227,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765) -> Flask:
     return app
 
 
-def servir(cfg, db, puerto: int = 8765, abrir_navegador: bool = True) -> int:
+def servir(cfg, db, puerto: int = 8765, abrir_navegador: bool = True, kms=None) -> int:
     from clarita.facturador import Facturador
 
-    app = crear_app(cfg, db, Facturador(cfg, db), puerto)
+    app = crear_app(cfg, db, Facturador(cfg, db), puerto, kms)
     url = f"http://127.0.0.1:{puerto}"
     print(f"Clarita está en {url}  (Ctrl+C para cerrar). Ambiente: {cfg.ambiente}")
     if abrir_navegador:

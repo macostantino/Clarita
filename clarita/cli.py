@@ -123,6 +123,9 @@ def construir_parser() -> argparse.ArgumentParser:
     w.add_argument("--puerto", type=int, default=8765)
     w.add_argument("--sin-navegador", action="store_true")
 
+    sub.add_parser("panico", help="bloquea la app y avisa qué falta cortar en ARCA")
+    sub.add_parser("desbloquear", help="levanta el bloqueo (la clave de KMS se reactiva a mano en Google)")
+
     sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
 
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
@@ -173,6 +176,21 @@ def _ejecutar(args) -> int:
         elif args.accion == "borrar":
             db.borrar_cliente(args.id)
             print(f"Cliente #{args.id} borrado.")
+        return 0
+
+    if args.comando == "panico":
+        from clarita import panico
+
+        for n, ok, d in panico.activar(cfg, db, motivo="comando panico"):
+            print(f"[{'OK' if ok else 'FALLÓ'}] {n}: {d}")
+        print("\nFalta lo que solo podés hacer vos en ARCA:\n- " + "\n- ".join(panico.PASOS_ARCA))
+        return 0
+
+    if args.comando == "desbloquear":
+        motivo = db.bloqueado()
+        db.desbloquear()
+        db.auditar("desbloqueo", motivo)
+        print("Desbloqueada." if motivo else "No estaba bloqueada.")
         return 0
 
     if args.comando == "web":

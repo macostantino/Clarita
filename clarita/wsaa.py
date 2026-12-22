@@ -90,14 +90,40 @@ def parsear_respuesta(xml_soap: str) -> Ticket:
     )
 
 
+class FirmadorArchivo:
+    """Firma con la clave privada guardada en un archivo (modo local)."""
+
+    def __init__(self, certificado: Path, clave: Path):
+        self.certificado, self.clave = Path(certificado), Path(clave)
+
+    def firmar_cms(self, tra: bytes) -> str:
+        for archivo in (self.certificado, self.clave):
+            if not archivo.exists():
+                raise WSAAError(f"No encuentro {archivo}. Revisá [arca] en config.ini.")
+        return firmar_tra(tra, self.certificado.read_bytes(), self.clave.read_bytes())
+
+
+class FirmadorKMSCert:
+    """Firma con una clave que vive en Google Cloud KMS; el certificado (público) viene de ARCA."""
+
+    def __init__(self, certificado_pem: bytes, firma):
+        self.certificado_pem, self.firma = certificado_pem, firma
+
+    def firmar_cms(self, tra: bytes) -> str:
+        from clarita import kms
+
+        return kms.firmar_cms(tra, self.certificado_pem, self.firma)
+
+
 class WSAA:
-    def __init__(self, ambiente: str, certificado: Path, clave: Path, carpeta_cache: Path, sesion=None):
+    def __init__(self, ambiente: str, certificado: Path, clave: Path, carpeta_cache: Path, sesion=None, firmador=None):
         self.url = URLS[ambiente]
         self.ambiente = ambiente
         self.certificado = Path(certificado)
         self.clave = Path(clave)
         self.carpeta_cache = Path(carpeta_cache)
         self.sesion = sesion or requests.Session()
+        self.firmador = firmador or FirmadorArchivo(self.certificado, self.clave)
 
     def _cache(self, servicio: str) -> Path:
         return self.carpeta_cache / f"ta_{servicio}_{self.ambiente}.json"
@@ -109,10 +135,7 @@ class WSAA:
             t = Ticket(d["token"], d["sign"], datetime.fromisoformat(d["vence"]))
             if t.vigente():
                 return t
-        for archivo in (self.certificado, self.clave):
-            if not archivo.exists():
-                raise WSAAError(f"No encuentro {archivo}. Revisá [arca] en config.ini.")
-        cms = firmar_tra(crear_tra(servicio), self.certificado.read_bytes(), self.clave.read_bytes())
+        cms = self.firmador.firmar_cms(crear_tra(servicio))
         resp = self.sesion.post(
             self.url,
             data=_sobre_login(cms).encode("utf-8"),

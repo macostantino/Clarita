@@ -489,3 +489,197 @@ def test_confirmacion_pantalla_solo_homologacion(entorno):
     ini.write_text(txt)
     with pytest.raises(ConfigError, match="producción"):
         cargar(ini)
+
+
+# --- firma con clave externa (Google Cloud KMS) ---
+@pytest.fixture
+def clave_kms(tmp_path):
+    """Una clave RSA y su certificado, con una firma 'externa' como la de KMS."""
+    from clarita import kms
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    nombre = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "clarita")])
+    ahora = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(nombre).issuer_name(nombre).public_key(k.public_key())
+        .serial_number(7).not_valid_before(ahora - timedelta(days=1)).not_valid_after(ahora + timedelta(days=30))
+        .sign(k, hashes.SHA256())
+    )
+    return kms.FirmadorLocal(k), cert.public_bytes(serialization.Encoding.PEM)
+
+
+def test_kms_cms_lo_verifica_openssl(clave_kms, tmp_path):
+    from clarita import kms
+
+    firma, cert_pem = clave_kms
+    assert kms.certificado_coincide(cert_pem, firma)
+    cms = kms.firmar_cms(crear_tra("wsfe"), cert_pem, firma)
+    der = tmp_path / "tra.cms"
+    der.write_bytes(base64.b64decode(cms))
+    out = subprocess.run(
+        ["openssl", "smime", "-verify", "-inform", "DER", "-in", str(der), "-noverify"], capture_output=True
+    )
+    assert out.returncode == 0, out.stderr
+    assert b"<service>wsfe</service>" in out.stdout
+    # Alterar el contenido rompe la firma
+    malo = tmp_path / "malo.cms"
+    malo.write_bytes(base64.b64decode(cms).replace(b"<service>wsfe", b"<service>XXXX"))
+    assert subprocess.run(
+        ["openssl", "smime", "-verify", "-inform", "DER", "-in", str(malo), "-noverify"], capture_output=True
+    ).returncode != 0
+
+
+def test_kms_csr_valido(clave_kms, tmp_path):
+    from clarita import kms
+
+    firma, _ = clave_kms
+    (tmp_path / "r.csr").write_text(kms.crear_csr(firma, 20217031924, "Marco Costantino", "clarita"))
+    out = subprocess.run(["openssl", "req", "-verify", "-noout", "-subject", "-in", str(tmp_path / "r.csr")], capture_output=True, text=True)
+    assert out.returncode == 0 and "verify OK" in out.stderr
+    assert "CUIT 20217031924" in out.stdout and "O = Marco Costantino" in out.stdout
+
+
+def test_kms_certificado_de_otra_clave(clave_kms):
+    from clarita import kms
+
+    firma, cert_pem = clave_kms
+    otra = kms.FirmadorLocal(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+    assert not kms.certificado_coincide(cert_pem, otra)
+
+
+def test_wsaa_con_firmador_kms(entorno, clave_kms):
+    from clarita.wsaa import FirmadorKMSCert
+
+    firma, cert_pem = clave_kms
+    cfg = cargar(entorno / "config.ini")
+    sesion = SesionFalsa()
+    wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion, firmador=FirmadorKMSCert(cert_pem, firma))
+    assert wsaa.ticket("wsfe").token == "TOK"  # no lee ningún archivo de clave
+
+
+def test_google_kms_y_federacion():
+    from clarita import kms
+
+    llamadas = []
+
+    class R:
+        def __init__(self, codigo, datos):
+            self.status_code, self._d, self.text = codigo, datos, str(datos)
+
+        def json(self):
+            return self._d
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    local = kms.FirmadorLocal(k)
+    pem_pub = k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    class Ses:
+        def request(self, metodo, url, json=None, headers=None, timeout=None):
+            llamadas.append((metodo, url, headers["Authorization"]))
+            if url.endswith("/publicKey"):
+                return R(200, {"pem": pem_pub, "algorithm": "RSA_SIGN_PKCS1_2048_SHA256"})
+            dig = base64.b64decode(json["digest"]["sha256"])
+            return R(200, {"signature": base64.b64encode(local.firmar_digest(dig)).decode()})
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            llamadas.append(("POST", url, (headers or {}).get("Authorization", "")))
+            if "sts.googleapis.com" in url:
+                assert json["subjectToken"] == "OIDC-VERCEL" and json["audience"] == "//iam/AUD"
+                return R(200, {"access_token": "STS"})
+            return R(200, {"accessToken": "GTOKEN"})
+
+    ses = Ses()
+    tok = kms.token_por_federacion(lambda: "OIDC-VERCEL", "//iam/AUD", "sa@p.iam.gserviceaccount.com", ses)
+    g = kms.FirmadorGoogleKMS("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", tok, ses)
+    assert g.clave_publica_der() == local.clave_publica_der()
+    assert g.firmar_digest(b"\x01" * 32) == local.firmar_digest(b"\x01" * 32)
+    assert tok() == "GTOKEN" and sum(1 for m, u, a in llamadas if "sts." in u) == 1  # el token se reutiliza
+    assert all(a == "Bearer GTOKEN" for m, u, a in llamadas if "cloudkms" in u)
+
+
+# --- botón de pánico ---
+def test_panico_bloquea_todo(web):
+    c, post, f, cfg = web
+    (cfg.carpeta_datos).mkdir(parents=True, exist_ok=True)
+    (cfg.carpeta_datos / "ta_wsfe_homologacion.json").write_text("{}")
+
+    class KMS:
+        apagada = False
+
+        def deshabilitar(self):
+            KMS.apagada = True
+
+    from clarita import panico
+
+    enviados = []
+    res = panico.activar(cfg, f.db, KMS(), enviar=lambda cfg_, dest, asunto, cuerpo: enviados.append((dest, asunto, cuerpo)))
+    assert all(ok for _, ok, _ in res), res
+    assert KMS.apagada and not list(cfg.carpeta_datos.glob("ta_*.json"))
+    assert "PÁNICO" in enviados[0][1] and "ARCA" in enviados[0][2]
+    assert f.db.bloqueado() and f.db.auditoria()[0]["evento"] == "panico"
+    # Nada se emite, ni por el facturador ni por pedidos
+    from clarita.facturador import Bloqueado
+
+    with pytest.raises(Bloqueado):
+        f.facturar("jose", 1000)
+    with pytest.raises(Exception, match="bloqueada"):
+        pedidos_mod = __import__("clarita.pedidos", fromlist=["pedir"])
+        pedidos_mod.pedir(cfg, f.db, "jose", "1000")
+
+
+def test_panico_un_paso_que_falla_no_frena_los_demas(web):
+    c, post, f, cfg = web
+    from clarita import panico
+
+    class KMSroto:
+        def deshabilitar(self):
+            raise RuntimeError("sin permiso")
+
+    def mail_roto(*a, **k):
+        raise RuntimeError("sin red")
+
+    res = dict((n, ok) for n, ok, _ in panico.activar(cfg, f.db, KMSroto(), enviar=mail_roto))
+    assert res["Bloquear la app (no se emite ni se pide nada)"] is True
+    assert res["Apagar la clave en Google KMS"] is False and res["Avisarte por mail"] is False
+    assert f.db.bloqueado()  # igual quedó bloqueada
+
+
+def test_web_panico_y_no_se_deshace_desde_la_pagina(web):
+    c, post, f, cfg = web
+    r = post("/api/panico", {}).get_json()
+    assert r["arca"] and any(p["ok"] for p in r["pasos"])
+    # Bloqueada: todo lo demás se rechaza con 423, incluso con token válido
+    assert post("/api/decir", {"frase": "facturale 1000 a jose"}).status_code == 423
+    assert post("/api/clientes", {"nombre": "X", "tipo": "sin_doc", "iva": "consumidor_final"}).status_code == 423
+    assert c.get("/api/meta", base_url="http://127.0.0.1:8765").get_json()["bloqueado"]
+    # No existe ninguna ruta para desbloquear desde la web
+    assert post("/api/desbloquear", {}).status_code in (404, 423)
+
+
+def test_cli_desbloquear(entorno, monkeypatch, capsys):
+    cfg = cargar(entorno / "config.ini")
+    monkeypatch.setattr(cli, "cargar", lambda ruta: cfg)
+    assert cli.main(["panico"]) == 0
+    assert "ARCA" in capsys.readouterr().out
+    assert cli.main(["desbloquear"]) == 0
+    assert "Desbloqueada" in capsys.readouterr().out
+
+
+def test_kms_deshabilitar():
+    from clarita import kms
+
+    vistos = []
+
+    class R:
+        status_code, text = 200, "{}"
+
+        def json(self):
+            return {}
+
+    class Ses:
+        def request(self, metodo, url, json=None, headers=None, timeout=None):
+            vistos.append((metodo, url, json))
+            return R()
+
+    kms.FirmadorGoogleKMS("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", lambda: "T", Ses()).deshabilitar()
+    assert vistos == [("PATCH", "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1?updateMask=state", {"state": "DISABLED"})]

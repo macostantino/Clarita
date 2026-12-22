@@ -25,6 +25,17 @@ Hacé doble clic en **`iniciar.bat`** (o `python -m clarita web`). Se abre Clari
 
 Corre solo en tu computadora (`127.0.0.1`), no se ve desde la red. Para probar sin mail, en `[seguridad]` poné `confirmacion = pantalla`; en producción ese modo está bloqueado.
 
+## Botón de pánico
+
+El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:
+
+1. **Bloquea la app**: no se pide ni se emite nada.
+2. **Apaga la clave en Google KMS** (cuando esté configurada): el certificado queda inservible.
+3. **Borra los tickets de acceso a ARCA** guardados.
+4. **Te avisa por mail** y deja constancia en el registro de auditoría.
+
+Lo que **no** puede hacer es borrar tu relación con el servicio en ARCA (requiere tu clave fiscal, que la app nunca tiene): la pantalla te muestra los pasos. **Desbloquear no se puede desde la página**, a propósito: `python -m clarita desbloquear` en tu computadora y, si había KMS, reactivar la clave a mano en la consola de Google.
+
 ## 1. Instalación (una sola vez)
 
 Necesitás Python 3.10 o más nuevo.

@@ -37,12 +37,15 @@
   label { display:block; font-size:13px; color:var(--mut); margin:10px 0 4px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .hide { display:none; }
+  .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
+  .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
 </style>
 </head>
 <body>
 <main>
   <header><h1>Clarita</h1><span id="amb" class="badge"></span></header>
 
+  <div id="bloqueo" class="banner hide"></div>
   <div class="card">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
@@ -87,6 +90,7 @@
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
   </section>
+  <button class="panic" id="panico">🛑 PÁNICO: bloquear todo</button>
 </main>
 
 <script>
@@ -120,8 +124,25 @@ async function iniciar() {
   const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = hoy.slice(0, 8) + '01';
   for (const ej of ['facturale 50.000 a ', 'cuánto facturé este mes', 'cuánto facturé el mes pasado'])
     $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
+  if (META.bloqueado) marcarBloqueada(META.bloqueado);
   cargarFacturas(); cargarClientes();
 }
+function marcarBloqueada(motivo) {
+  $('bloqueo').textContent = 'CLARITA ESTÁ BLOQUEADA — ' + motivo + '. Para volver a usarla hay que desbloquearla fuera de esta página.';
+  $('bloqueo').classList.remove('hide'); $('enviar').disabled = true; $('frase').disabled = true;
+}
+
+$('panico').onclick = async () => {
+  if (!confirm('¿Bloquear TODO ahora?\n\nSe corta la facturación y se apaga la clave. Para volver a usarla vas a tener que desbloquearla a mano.')) return;
+  try {
+    const d = await api('/api/panico', {});
+    marcarBloqueada('pánico activado');
+    mostrar([el('div', { class:'big err' }, 'Bloqueado'),
+      ...d.pasos.map(p => el('div', { class: p.ok ? 'good' : 'err' }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
+      el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
+      el('ol', {}, ...d.arca.map(x => el('li', {}, x)))]);
+  } catch (e) { mostrar([el('div', { class:'err' }, 'No pude completar el pánico: ' + e.message)]); }
+};
 
 $('f').onsubmit = async (ev) => {
   ev.preventDefault();
