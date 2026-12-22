@@ -683,3 +683,18 @@ def test_kms_deshabilitar():
 
     kms.FirmadorGoogleKMS("projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1", lambda: "T", Ses()).deshabilitar()
     assert vistos == [("PATCH", "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1?updateMask=state", {"state": "DISABLED"})]
+
+
+def test_cli_kms_csr(clave_kms, monkeypatch, capsys, tmp_path):
+    from clarita import kms
+
+    firma, _ = clave_kms
+    monkeypatch.setattr(kms, "FirmadorGoogleKMS", lambda version, token: firma)
+    salida = tmp_path / "k.csr"
+    assert cli.main(["kms-csr", "--version", "projects/p/x/1", "--cuit", "20-21703192-4", "--razon-social", "Marco Costantino", "--salida", str(salida)]) == 0
+    assert salida.read_text().startswith("-----BEGIN CERTIFICATE REQUEST-----")
+    assert cli.main(["kms-csr", "--version", "x", "--cuit", "20-21703192-5", "--razon-social", "M"]) == 1  # CUIT inválido
+    monkeypatch.undo()
+    monkeypatch.delenv("GOOGLE_ACCESS_TOKEN", raising=False)
+    assert cli.main(["kms-csr", "--version", "x", "--cuit", "20217031924", "--razon-social", "M"]) == 1  # sin token: error claro
+    assert "GOOGLE_ACCESS_TOKEN" in capsys.readouterr().err

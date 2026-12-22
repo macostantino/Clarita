@@ -18,6 +18,7 @@ from pathlib import Path
 
 from clarita import tablas
 from clarita.config import ConfigError, cargar
+from clarita.kms import KMSError as _KMSError
 from clarita.pedidos import PedidoError as _PedidoError
 
 
@@ -123,6 +124,13 @@ def construir_parser() -> argparse.ArgumentParser:
     w.add_argument("--puerto", type=int, default=8765)
     w.add_argument("--sin-navegador", action="store_true")
 
+    kc = sub.add_parser("kms-csr", help="pedido de certificado (CSR) con una clave de Google Cloud KMS")
+    kc.add_argument("--version", required=True, help="projects/.../cryptoKeys/NOMBRE/cryptoKeyVersions/1")
+    kc.add_argument("--cuit", required=True)
+    kc.add_argument("--razon-social", required=True)
+    kc.add_argument("--alias", default="clarita-kms")
+    kc.add_argument("--salida", help="archivo donde guardar el CSR (si no, se muestra en pantalla)")
+
     sub.add_parser("panico", help="bloquea la app y avisa qué falta cortar en ARCA")
     sub.add_parser("desbloquear", help="levanta el bloqueo (la clave de KMS se reactiva a mano en Google)")
 
@@ -137,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     try:
         return _ejecutar(args)
-    except (ConfigError, ValueError, LookupError, _PedidoError) as exc:
+    except (ConfigError, ValueError, LookupError, _PedidoError, _KMSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # errores de ARCA, red, etc.
@@ -148,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
 def _ejecutar(args) -> int:
     if args.comando == "certificado":
         return _certificado(args)
+    if args.comando == "kms-csr":
+        return _kms_csr(args)
 
     cfg = cargar(args.config)
     from clarita.db import DB
@@ -291,6 +301,24 @@ def _mostrar_resumen(db, cfg, desde, hasta, cliente_texto) -> int:
     for f in res["por_cliente"]:
         print(f"  {f['cliente']:<32} {f['cantidad']:>3} fact.   $ {f['total']:>14,.2f}")
     print(f"TOTAL: {res['cantidad']} facturas   $ {res['total']:,.2f}")
+    return 0
+
+
+def _kms_csr(args) -> int:
+    """Genera el CSR firmando con KMS. El token de Google viene de GOOGLE_ACCESS_TOKEN."""
+    from clarita import kms
+
+    cuit = args.cuit.replace("-", "").strip()
+    if not tablas.validar_cuit(cuit):
+        raise ValueError(f"El CUIT {args.cuit} no es válido.")
+    firmador = kms.FirmadorGoogleKMS(args.version, kms.token_fijo_desde_entorno)
+    csr = kms.crear_csr(firmador, int(cuit), args.razon_social, args.alias)
+    if args.salida:
+        Path(args.salida).write_text(csr)
+        print(f"Pedido de certificado guardado en {args.salida}")
+    else:
+        print(csr)
+    print("La clave privada NO está en este equipo: vive dentro de Google KMS.", file=sys.stderr)
     return 0
 
 
