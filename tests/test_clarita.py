@@ -1140,3 +1140,35 @@ def test_wsaa_guarda_el_ticket_en_la_base():
     assert a.leer("ta:homologacion:wsfe") == '{"x":1}'
     a.escribir("ta:homologacion:wsfe", '{"x":2}')  # actualiza, no duplica
     assert a.leer("ta:homologacion:wsfe") == '{"x":2}' and db.borrar_sistema("ta:") == 1 and a.leer("ta:homologacion:wsfe") is None
+
+
+def test_entrada_de_vercel_tiene_app_a_la_vista_y_delega(monkeypatch):
+    import ast
+    import importlib.util
+    from pathlib import Path
+
+    from flask import Flask
+
+    ruta = Path(__file__).resolve().parent.parent / "api" / "index.py"
+    # Vercel lo detecta leyendo el código: tiene que haber un `app = Flask(...)` en el nivel superior.
+    arbol = ast.parse(ruta.read_text())
+    assert any(isinstance(n, ast.Assign) and n.targets[0].id == "app" and n.value.func.id == "Flask"
+               for n in arbol.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and hasattr(n.value.func, "id"))
+
+    def cargar():
+        spec = importlib.util.spec_from_file_location("api_index_test", ruta)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    for var in ("CLARITA_CUIT", "DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    sin = cargar().app.test_client().get("/algo")
+    assert sin.status_code == 503 and "Faltan variables de entorno" in sin.get_json()["detalle"]
+
+    real = Flask("real")
+    real.add_url_rule("/hola", "hola", lambda: "desde la app real")
+    monkeypatch.setattr("clarita.nube.crear_aplicacion", lambda: real)
+    m = cargar()
+    r = m.app.test_client().get("/hola")  # los pedidos llegan a la app real, con su ruta intacta
+    assert r.status_code == 200 and r.text == "desde la app real"
