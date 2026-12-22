@@ -414,3 +414,78 @@ def test_mailer_resend(tmp_path, monkeypatch):
     R.status_code, R.text = 403, "domain not verified"
     with pytest.raises(mailer.MailError, match="403"):
         mailer.enviar(cfg, ["a@x.com"], "as", "cu", sesion=Ses())
+
+
+# --- página web local ---
+@pytest.fixture
+def web(pedidos_env):
+    from clarita.web import crear_app
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.seguridad.confirmacion = "pantalla"
+    app = crear_app(cfg, f.db, f, 8765)
+    c = app.test_client()
+    html = c.get("/", base_url="http://127.0.0.1:8765").text
+    token = re.search(r'name="token" content="([^"]+)"', html).group(1)
+
+    def post(ruta, datos, tok=token, host="127.0.0.1:8765"):
+        return c.post(ruta, json=datos, headers={"X-Token": tok}, base_url=f"http://{host}")
+
+    return c, post, f, cfg
+
+
+def test_web_protecciones(web):
+    c, post, f, cfg = web
+    assert c.get("/api/meta", base_url="http://evil.example:8765").status_code == 403  # DNS rebinding
+    assert post("/api/decir", {"frase": "cuánto facturé"}, host="evil.example:8765").status_code == 403
+    assert post("/api/decir", {"frase": "cuánto facturé"}, tok="falso").status_code == 403  # sin token
+    r = c.post("/api/decir", json={"frase": "x"}, base_url="http://127.0.0.1:8765")  # sin X-Token
+    assert r.status_code == 403
+    r = c.get("/", base_url="http://127.0.0.1:8765")
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_web_factura_completa(web):
+    c, post, f, cfg = web
+    r = post("/api/decir", {"frase": "facturale 50.000 a jose por Servicios de diciembre"})
+    d = r.get_json()
+    assert r.status_code == 200 and d["tipo"] == "facturar" and d["importe"] == "50000.00"
+    assert f.db.facturas() == []  # decir solo pide; todavía no emitió
+    ok = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
+    assert ok["numero"] == "00003-00000042" and ok["cae"] == "76123456789012"
+    pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765")
+    assert pdf_.status_code == 200 and pdf_.data[:4] == b"%PDF"
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400  # no se emite dos veces
+    lista = c.get("/api/facturas", base_url="http://127.0.0.1:8765").get_json()
+    assert lista[0]["cliente"] == "José Pérez" and lista[0]["importe"] == "50000.0"
+    assert c.get("/factura/999.pdf", base_url="http://127.0.0.1:8765").status_code == 404
+
+
+def test_web_errores_claros_y_resumen(web):
+    c, post, f, cfg = web
+    assert "nadie" in post("/api/decir", {"frase": "facturale 5000 a nadie"}).get_json()["error"]
+    assert "No entendí" in post("/api/decir", {"frase": "hola"}).get_json()["error"]
+    r = post("/api/resumen", {"desde": "2026-12-01", "hasta": "2026-12-31"}).get_json()
+    assert r["cantidad"] == 0 and r["total"] == "0.00"
+    assert post("/api/resumen", {"desde": "", "hasta": ""}).status_code == 400
+
+
+def test_web_clientes(web):
+    c, post, f, cfg = web
+    assert post("/api/clientes", {"nombre": "Acme SA", "tipo": "cuit", "numero": "30-50001091-3", "iva": "ri"}).status_code == 400
+    ok = post("/api/clientes", {"nombre": "Acme SA", "tipo": "cuit", "numero": "30-50001091-2", "iva": "ri", "email": "a@acme.com"})
+    assert ok.status_code == 200
+    nombres = [x["nombre"] for x in c.get("/api/clientes", base_url="http://127.0.0.1:8765").get_json()]
+    assert "Acme SA" in nombres
+
+
+def test_confirmacion_pantalla_solo_homologacion(entorno):
+    from clarita.config import ConfigError
+
+    ini = entorno / "config.ini"
+    txt = ini.read_text().replace("ambiente = homologacion", "ambiente = produccion").replace(
+        "confirmacion = mail", "confirmacion = pantalla"
+    )
+    ini.write_text(txt)
+    with pytest.raises(ConfigError, match="producción"):
+        cargar(ini)

@@ -37,10 +37,12 @@ def _hash(pedido_id: int, cliente_id: int, importe, codigo: str) -> str:
 
 def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None) -> int:
     """Registra el pedido como pendiente y manda el código por mail. Devuelve el id del pedido."""
-    _secreto()
+    pantalla = cfg.seguridad.confirmacion == "pantalla"
     enviar = enviar or mailer.enviar
-    if not cfg.email.habilitado or not cfg.email.enviar_a:
-        raise PedidoError("Para confirmar por código hay que habilitar [email] en config.ini.")
+    if not pantalla:
+        _secreto()
+        if not cfg.email.habilitado or not cfg.email.enviar_a:
+            raise PedidoError("Para confirmar por código hay que habilitar [email] en config.ini.")
     cliente = db.buscar_cliente(cliente_texto)
     importe = parsear_monto(monto)
     sg = cfg.seguridad
@@ -56,6 +58,9 @@ def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=No
         raise PedidoError(f"Superaría el máximo diario de {sg.max_importe_por_dia:,.0f}.")
 
     pid = db.crear_pedido(cliente.id, importe, detalle, desde.isoformat() if desde else None, hasta.isoformat() if hasta else None)
+    if pantalla:
+        db.actualizar_pedido(pid, codigo_hash="PANTALLA", vence=int(time.time()) + sg.minutos_codigo * 60)
+        return pid
     codigo = f"{secrets.randbelow(1_000_000):06d}"
     db.actualizar_pedido(
         pid,
@@ -79,6 +84,8 @@ def pedir(cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=No
 
 def confirmar(cfg: Config, db: DB, fact: Facturador, pedido_id: int, codigo: str):
     """Verifica el código y emite la factura. Devuelve el Resultado del Facturador."""
+    if cfg.seguridad.confirmacion != "mail":
+        raise PedidoError("Este modo confirma en pantalla, no con código.")
     p = db.pedido(pedido_id)
     if p["estado"] != "pendiente":
         raise PedidoError(f"El pedido #{pedido_id} está '{p['estado']}', no se puede confirmar.")
@@ -93,6 +100,23 @@ def confirmar(cfg: Config, db: DB, fact: Facturador, pedido_id: int, codigo: str
             db.pasar_estado(pedido_id, "pendiente", "anulado")
             raise PedidoError("Código incorrecto demasiadas veces: el pedido quedó anulado.")
         raise PedidoError(f"Código incorrecto ({cfg.seguridad.max_intentos - intentos} intentos restantes).")
+    return _emitir(cfg, db, fact, pedido_id, p)
+
+
+def confirmar_en_pantalla(cfg: Config, db: DB, fact: Facturador, pedido_id: int):
+    """Modo de pruebas locales (solo homologación): confirma sin código."""
+    if cfg.seguridad.confirmacion != "pantalla" or cfg.produccion:
+        raise PedidoError("La confirmación en pantalla no está habilitada.")
+    p = db.pedido(pedido_id)
+    if p["estado"] != "pendiente":
+        raise PedidoError(f"El pedido #{pedido_id} está '{p['estado']}', no se puede confirmar.")
+    if time.time() > p["vence"]:
+        db.pasar_estado(pedido_id, "pendiente", "vencido")
+        raise PedidoError("El pedido venció. Hacé uno nuevo.")
+    return _emitir(cfg, db, fact, pedido_id, p)
+
+
+def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
     # Un solo confirmador gana: evita emitir dos veces si llegan dos confirmaciones juntas.
     if not db.pasar_estado(pedido_id, "pendiente", "confirmado"):
         raise PedidoError("El pedido ya fue procesado.")

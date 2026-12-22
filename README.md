@@ -15,6 +15,16 @@ python -m clarita facturar "Juan Pérez" 150000
 
 ---
 
+## Uso diario: la página (sin comandos)
+
+Hacé doble clic en **`iniciar.bat`** (o `python -m clarita web`). Se abre Clarita en tu navegador:
+
+- escribís «facturale 50.000 a pedro» y te muestra qué entendió;
+- confirmás (en homologación con un botón; en producción con el código que te llega por mail);
+- ves tus facturas con el PDF, el resumen por fechas o por cliente, y cargás clientes.
+
+Corre solo en tu computadora (`127.0.0.1`), no se ve desde la red. Para probar sin mail, en `[seguridad]` poné `confirmacion = pantalla`; en producción ese modo está bloqueado.
+
 ## 1. Instalación (una sola vez)
 
 Necesitás Python 3.10 o más nuevo.

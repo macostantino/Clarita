@@ -37,6 +37,8 @@ class Seguridad:
     max_importe_por_dia: float = 3_000_000
     minutos_codigo: int = 10
     max_intentos: int = 3
+    # 'mail' = código por mail (lo seguro) | 'pantalla' = botón Confirmar, solo para pruebas locales
+    confirmacion: str = "mail"
 
 
 @dataclass
@@ -114,7 +116,14 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
             max_importe_por_dia=float(sg.get("max_importe_por_dia", 3_000_000)),
             minutos_codigo=int(sg.get("minutos_codigo", 10)),
             max_intentos=int(sg.get("max_intentos", 3)),
+            confirmacion=sg.get("confirmacion", "mail").strip().lower(),
         )
+        if seguridad.confirmacion not in ("mail", "pantalla"):
+            raise ConfigError("[seguridad] confirmacion debe ser 'mail' o 'pantalla'.")
+        if seguridad.confirmacion == "pantalla" and ambiente == "produccion":
+            raise ConfigError(
+                "En producción la confirmación tiene que ser por mail: confirmacion = pantalla solo se permite en homologación."
+            )
         concepto = int(f.get("concepto", "2"))
         if concepto not in (1, 2, 3):
             raise ConfigError("[factura] concepto debe ser 1, 2 o 3.")

@@ -300,6 +300,12 @@ class DB:
         marcas = ", ".join("?" for _ in f)
         return self._insertar(f"INSERT INTO facturas ({cols}) VALUES ({marcas})", tuple(f.values()))
 
+    def factura(self, factura_id: int):
+        fila = self._ejecutar("SELECT * FROM facturas WHERE id = ?", (factura_id,)).fetchone()
+        if not fila:
+            raise LookupError(f"No existe la factura #{factura_id}.")
+        return fila
+
     def facturas(self, limite: int = 20) -> list:
         return list(
             self._ejecutar(

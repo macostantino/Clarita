@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<title>Clarita</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b18; --mut:#6b675e; --line:#e4e1d8; --acc:#1f5fbf; --ok:#1b7a43; --warn:#b5530a; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151513; --card:#1f1f1c; --ink:#efede6; --mut:#a09b8f; --line:#33322d; --acc:#6ea0ff; --ok:#56c283; --warn:#f0a35a; --bad:#ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:720px; margin:0 auto; padding:16px 14px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:6px 0 14px; }
+  h1 { font-size:22px; margin:0; letter-spacing:-.01em; }
+  .badge { font-size:12px; font-weight:700; padding:4px 10px; border-radius:99px; border:1px solid currentColor; }
+  .badge.homo { color:var(--warn); } .badge.prod { color:var(--bad); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; }
+  input, select, button, textarea { font:inherit; color:inherit; }
+  input, select { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+  button { padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); cursor:pointer; }
+  button.main { background:var(--acc); color:#fff; border-color:var(--acc); font-weight:600; }
+  button.ok { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .chip { font-size:13px; padding:5px 10px; border-radius:99px; color:var(--mut); }
+  .mut { color:var(--mut); font-size:14px; }
+  .err { color:var(--bad); } .good { color:var(--ok); }
+  .big { font-size:20px; font-weight:700; margin:4px 0 10px; }
+  .tabs { display:flex; gap:6px; margin:16px 0 10px; }
+  .tabs button { flex:1; } .tabs button.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .item { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+  .item:first-child { border-top:0; }
+  .num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:600; }
+  a { color:var(--acc); }
+  label { display:block; font-size:13px; color:var(--mut); margin:10px 0 4px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Clarita</h1><span id="amb" class="badge"></span></header>
+
+  <div class="card">
+    <form id="f" class="row" autocomplete="off">
+      <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
+      <button class="main" id="enviar">Enviar</button>
+    </form>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div id="res" class="card hide"></div>
+
+  <div class="tabs">
+    <button data-t="facturas" class="on">Facturas</button>
+    <button data-t="resumen">Resumen</button>
+    <button data-t="clientes">Clientes</button>
+  </div>
+
+  <section id="t-facturas" class="card"></section>
+
+  <section id="t-resumen" class="card hide">
+    <div class="grid">
+      <div><label>Desde</label><input type="date" id="r-desde"></div>
+      <div><label>Hasta</label><input type="date" id="r-hasta"></div>
+    </div>
+    <label>Cliente (opcional)</label>
+    <input id="r-cli" placeholder="todos">
+    <p><button class="main" id="r-ver">Ver resumen</button></p>
+    <div id="r-out"></div>
+  </section>
+
+  <section id="t-clientes" class="card hide">
+    <div id="c-lista"></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+    <strong>Agregar cliente</strong>
+    <label>Nombre o razón social</label><input id="c-nombre">
+    <div class="grid">
+      <div><label>Documento</label>
+        <select id="c-tipo"><option value="dni">DNI</option><option value="cuit">CUIT</option><option value="cuil">CUIL</option><option value="sin_doc">Sin documento</option></select></div>
+      <div><label>Número</label><input id="c-nro" inputmode="numeric"></div>
+    </div>
+    <label>Condición frente al IVA</label><select id="c-iva"></select>
+    <label>Email (opcional)</label><input id="c-email" type="email">
+    <label>Domicilio (opcional)</label><input id="c-dom">
+    <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
+  </section>
+</main>
+
+<script>
+const TOKEN = document.querySelector('meta[name=token]').content;
+const $ = (id) => document.getElementById(id);
+const money = (v) => new Intl.NumberFormat('es-AR', { style:'currency', currency:'ARS' }).format(parseFloat(v));
+const fecha = (iso) => iso.split('-').reverse().join('/');
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); }
+  for (const c of kids.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return e;
+}
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method:'POST', headers:{ 'Content-Type':'application/json', 'X-Token':TOKEN }, body:JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  let d; try { d = await r.json(); } catch { d = { error: 'Respuesta inesperada del programa.' }; }
+  if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
+  return d;
+}
+function mostrar(nodos) { const r = $('res'); r.replaceChildren(...nodos); r.classList.remove('hide'); }
+
+let META = {};
+async function iniciar() {
+  META = await api('/api/meta');
+  const b = $('amb'); b.textContent = META.ambiente === 'produccion' ? 'PRODUCCIÓN' : 'HOMOLOGACIÓN (pruebas)';
+  b.className = 'badge ' + (META.ambiente === 'produccion' ? 'prod' : 'homo');
+  $('c-iva').replaceChildren(...META.condiciones.map(c => el('option', { value:c.clave }, c.nombre)));
+  $('c-iva').value = 'consumidor_final';
+  const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = hoy.slice(0, 8) + '01';
+  for (const ej of ['facturale 50.000 a ', 'cuánto facturé este mes', 'cuánto facturé el mes pasado'])
+    $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
+  cargarFacturas(); cargarClientes();
+}
+
+$('f').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const frase = $('frase').value.trim(); if (!frase) return;
+  $('enviar').disabled = true;
+  try {
+    const d = await api('/api/decir', { frase });
+    if (d.tipo === 'resumen') { mostrar([el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
+    else pedirConfirmacion(d);
+  } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
+  $('enviar').disabled = false;
+};
+
+function pedirConfirmacion(d) {
+  const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
+  const det = d.detalle ? el('div', { class:'mut' }, d.detalle) : '';
+  const msg = el('div', { class:'mut' });
+  const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
+  const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
+  const no = el('button', {}, 'Cancelar');
+  const pantalla = d.confirmacion === 'pantalla';
+  const aviso = pantalla
+    ? el('p', { class:'mut' }, 'Modo de pruebas: se confirma con el botón. En producción te llega un código por mail.')
+    : el('p', { class:'mut' }, 'Te mandé un código por mail. Escribilo para emitir la factura.');
+  ok.onclick = async () => {
+    ok.disabled = no.disabled = true; msg.className = 'mut'; msg.textContent = 'Emitiendo…';
+    try {
+      const r = await api('/api/confirmar', { pedido:d.pedido, codigo:pantalla ? '' : codigo.value });
+      mostrar([el('div', { class:'big good' }, `Factura ${r.numero} autorizada`),
+        el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
+        ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
+        el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
+      $('frase').value = ''; cargarFacturas();
+    } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
+  };
+  no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
+  mostrar([titulo, det, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+}
+
+function resumenNodos(d) {
+  const nodos = [el('div', { class:'mut' }, `Del ${fecha(d.desde)} al ${fecha(d.hasta)}`),
+    el('div', { class:'big' }, `${money(d.total)} · ${d.cantidad} factura${d.cantidad === 1 ? '' : 's'}`)];
+  for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
+  if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
+  return nodos;
+}
+
+async function cargarFacturas() {
+  const box = $('t-facturas');
+  try {
+    const fs = await api('/api/facturas');
+    box.replaceChildren(...(fs.length ? fs.map(f => el('div', { class:'item' },
+      el('div', {}, el('div', {}, f.cliente), el('div', { class:'mut' }, `${fecha(f.fecha)} · ${f.numero}`, f.ambiente === 'homologacion' ? ' · prueba' : ''),
+        el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'PDF')),
+      el('div', { class:'num' }, money(f.importe)))) : [el('div', { class:'mut' }, 'Todavía no hay facturas.')]));
+  } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+async function cargarClientes() {
+  try {
+    const cs = await api('/api/clientes');
+    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
+      el('div', {}, el('div', {}, c.nombre), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
+      el('div', { class:'mut' }, '#' + c.id))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
+  } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+$('c-guardar').onclick = async () => {
+  const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
+  try {
+    const d = await api('/api/clientes', { nombre:$('c-nombre').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
+    m.className = 'good'; m.textContent = `Guardado: ${d.nombre}`;
+    for (const i of ['c-nombre', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+    cargarClientes();
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
+};
+
+$('r-ver').onclick = async () => {
+  try {
+    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value });
+    $('r-out').replaceChildren(...resumenNodos(d));
+  } catch (e) { $('r-out').replaceChildren(el('div', { class:'err' }, e.message)); }
+};
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  for (const t of ['facturas', 'resumen', 'clientes']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+});
+iniciar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));
+</script>
+</body>
+</html>

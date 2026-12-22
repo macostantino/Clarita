@@ -119,6 +119,10 @@ def construir_parser() -> argparse.ArgumentParser:
     cn.add_argument("pedido", type=int)
     sub.add_parser("pedidos", help="lista los últimos pedidos")
 
+    w = sub.add_parser("web", help="abre la página de Clarita en tu navegador (sin comandos)")
+    w.add_argument("--puerto", type=int, default=8765)
+    w.add_argument("--sin-navegador", action="store_true")
+
     sub.add_parser("migrar-db", help="copia clientes y facturas del SQLite local a Postgres (Neon)")
 
     h = sub.add_parser("facturas", help="lista las últimas facturas emitidas")
@@ -170,6 +174,11 @@ def _ejecutar(args) -> int:
             db.borrar_cliente(args.id)
             print(f"Cliente #{args.id} borrado.")
         return 0
+
+    if args.comando == "web":
+        from clarita.web import servir
+
+        return servir(cfg, db, args.puerto, not args.sin_navegador)
 
     if args.comando == "decir":
         from clarita.interprete import interpretar
