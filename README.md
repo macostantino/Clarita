@@ -25,6 +25,12 @@ Hacé doble clic en **`iniciar.bat`** (o `python -m clarita web`). Se abre Clari
 
 Corre solo en tu computadora (`127.0.0.1`), no se ve desde la red. Para probar sin mail, en `[seguridad]` poné `confirmacion = pantalla`; en producción ese modo está bloqueado.
 
+## Límites del Monotributo
+
+La pestaña **Límites** muestra cuánto facturaste en los últimos 12 meses contra el tope anual de tu categoría (la elegís en «Mi ficha»), con barra de avance y una grilla mes a mes en verde, amarillo y rojo con su porcentaje. Avisa cuando te acercás (70 % amarillo, 90 % rojo), cuando superás tu categoría y cuando estás cerca del tope máximo de servicios. Además, al pedir una factura te dice cómo te deja respecto del tope.
+
+**Importante:** los topes que trae cargados salen de sitios secundarios, no de ARCA. Confirmalos en arca.gob.ar y corregilos desde la misma pestaña (ARCA los actualiza dos veces por año). Solo cubre el tope anual de facturación; no controla los otros límites del régimen y todavía no resta notas de crédito.
+
 ## Botón de pánico
 
 El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:

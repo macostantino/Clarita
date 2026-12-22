@@ -802,3 +802,88 @@ def test_servicio_se_separa_del_cliente(entorno):
     assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez profesional") == ("facturale 5.000 a José Pérez", 4)
     assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez por profesional") == ("facturale 5.000 a José Pérez por", 4)
     assert ficha.detectar_servicio(db, cfg, "facturale 5.000 a José Pérez") == ("facturale 5.000 a José Pérez", None)
+
+
+# --- topes del Monotributo ---
+def _fact(db, fecha, importe, n, amb="homologacion"):
+    c = db.agregar_cliente(f"C{n}", 96, 1000 + n, 5) if not db.clientes() else db.clientes()[0]
+    db.registrar_factura(cliente_id=c.id, ambiente=amb, fecha=fecha, punto_venta=1, tipo_cbte=11, numero=n, importe=importe,
+                         concepto=2, descripcion="x", cae="1", cae_vto="2027-12-31", pdf="")
+
+
+def test_monotributo_colores_y_avisos():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    hoy = d_(2026, 12, 22)
+    s = mt.situacion(esc, "H", [("2026-12-05", 10_000_000)], hoy)
+    assert s["color"] == "verde" and s["avisos"] == [] and s["meses"][-1]["total"] == "10000000.00"
+    assert s["meses"][-1]["porcentaje"] == pytest.approx(10_000_000 / (81924660.37 / 12), rel=1e-3) and len(s["meses"]) == 12
+    # 75 % del tope: amarillo; 92 %: rojo; pasado de la categoría: rojo con sugerencia
+    assert mt.situacion(esc, "H", [("2026-12-05", 61_443_495)], hoy)["color"] == "amarillo"
+    s = mt.situacion(esc, "H", [("2026-12-05", 75_400_000)], hoy)
+    assert s["color"] == "rojo" and "92%" in s["avisos"][0]["texto"]
+    s = mt.situacion(esc, "C", [("2026-12-05", 30_000_000)], hoy)
+    assert s["porcentaje"] > 1 and "recategorizarte a la D" in s["avisos"][0]["texto"]
+    s = mt.situacion(esc, "H", [("2026-12-05", 90_000_000)], hoy)
+    assert "excluido" in s["avisos"][0]["texto"]
+    assert mt.situacion(esc, "", [], hoy)["avisos"][0]["texto"].startswith("Elegí tu categoría")
+
+
+def test_monotributo_ventana_de_12_meses():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    hoy = d_(2026, 12, 22)
+    s = mt.situacion(esc, "H", [("2025-12-31", 999), ("2026-01-01", 100), ("2026-12-22", 50)], hoy)
+    assert s["meses"][0]["mes"] == "2026-01" and s["meses"][-1]["mes"] == "2026-12"
+    assert s["total_12m"] == "150.00"  # lo de diciembre del año pasado ya quedó afuera
+
+
+def test_monotributo_aviso_por_factura():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    s = mt.situacion(esc, "A", [("2026-12-01", 8_000_000)], d_(2026, 12, 22))
+    assert mt.aviso_por_factura(s, 100) is None
+    assert mt.aviso_por_factura(s, 1_000_000)["nivel"] == "amarillo"  # 75 %
+    assert mt.aviso_por_factura(s, 3_000_000)["nivel"] == "rojo" and "superás" in mt.aviso_por_factura(s, 5_000_000)["texto"]
+
+
+def test_monotributo_escala_editable():
+    from clarita import monotributo as mt
+
+    db = DB(":memory:")
+    assert not mt.cargar_escala(db)["editada"]
+    topes = {c: str(10 * (i + 1)) for i, c in enumerate("ABCDEFGH")}
+    mt.guardar_escala(db, "2027-02-01", topes)
+    e = mt.cargar_escala(db)
+    assert e["editada"] and e["topes"]["H"] == "80.00" and e["vigente_desde"] == "2027-02-01"
+    with pytest.raises(ValueError, match="creciendo"):
+        mt.guardar_escala(db, "2027-02-01", {**topes, "B": "5"})
+    with pytest.raises(ValueError, match="A a H"):
+        mt.guardar_escala(db, "2027-02-01", {"A": "1"})
+
+
+def test_web_limites(web):
+    c, post, f, cfg = web
+    hoy = date.today().isoformat()
+    f.db.agregar_cliente("Zeta", 96, 7777, 5)
+    _fact(f.db, hoy, 40_000_000, 90)
+    ver = lambda: c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()  # noqa: E731
+    assert ver()["porcentaje"] is None  # sin categoría todavía
+    post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "Resp", "inicio_actividades": "01/08/2023", "categoria": "H"})
+    l = ver()
+    assert l["categoria"] == "H" and l["color"] == "verde" and round(l["porcentaje"], 2) == 0.49 and len(l["meses"]) == 12
+    assert post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "R", "inicio_actividades": "01/08/2023", "categoria": "Z"}).status_code == 400
+    # una factura que lleva al 90 %+ avisa en la tarjeta de confirmación
+    cfg.seguridad.tope_por_factura, cfg.seguridad.max_importe_por_dia = 100_000_000, 1_000_000_000
+    d = post("/api/decir", {"frase": "facturale 35.000.000 a jose"}).get_json()
+    assert d["aviso"]["nivel"] == "rojo" and "92%" in d["aviso"]["texto"]
+    # el tope se puede corregir desde la página
+    topes = {k: v for k, v in l["topes"].items()}
+    topes["H"] = "100000000.00"
+    assert post("/api/limites/escala", {"vigente_desde": "2027-01-01", "topes": topes}).get_json()["escala_editada"] is True

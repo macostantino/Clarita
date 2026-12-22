@@ -9,6 +9,7 @@
   :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b18; --mut:#6b675e; --line:#e4e1d8; --acc:#1f5fbf; --ok:#1b7a43; --warn:#b5530a; --bad:#b3261e; }
   @media (prefers-color-scheme: dark) { :root { --bg:#151513; --card:#1f1f1c; --ink:#efede6; --mut:#a09b8f; --line:#33322d; --acc:#6ea0ff; --ok:#56c283; --warn:#f0a35a; --bad:#ff8a80; } }
   * { box-sizing: border-box; }
+  html, body { overflow-x: hidden; }
   body { margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
   main { max-width:720px; margin:0 auto; padding:16px 14px 60px; }
   header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:6px 0 14px; }
@@ -28,8 +29,8 @@
   .mut { color:var(--mut); font-size:14px; }
   .err { color:var(--bad); } .good { color:var(--ok); }
   .big { font-size:20px; font-weight:700; margin:4px 0 10px; }
-  .tabs { display:flex; gap:6px; margin:16px 0 10px; }
-  .tabs button { flex:1; } .tabs button.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin:16px 0 10px; }
+  .tabs button { flex:1 1 auto; min-width:0; padding:10px 8px; font-size:15px; } .tabs button.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
   .item { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
   .item:first-child { border-top:0; }
   .num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:600; }
@@ -37,6 +38,13 @@
   label { display:block; font-size:13px; color:var(--mut); margin:10px 0 4px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .hide { display:none; }
+  .verde { background:rgba(27,122,67,.16); } .amarillo { background:rgba(224,160,0,.22); } .rojo { background:rgba(179,38,30,.20); } .gris { background:var(--bg); }
+  .barra { height:14px; border-radius:99px; background:var(--bg); border:1px solid var(--line); overflow:hidden; }
+  .barra > i { display:block; height:100%; } .barra .verde { background:var(--ok); } .barra .amarillo { background:#e0a000; } .barra .rojo { background:var(--bad); }
+  .meses { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:10px; }
+  @media (min-width:560px) { .meses { grid-template-columns:repeat(4,1fr); } }
+  .mes { border-radius:10px; padding:8px; border:1px solid var(--line); font-size:13px; }
+  .mes b { display:block; font-size:16px; } .aviso { border-radius:10px; padding:10px 12px; margin:8px 0; font-weight:600; }
   .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
   .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
 </style>
@@ -46,6 +54,7 @@
   <header><h1>Clarita</h1><span id="amb" class="badge"></span></header>
 
   <div id="bloqueo" class="banner hide"></div>
+  <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
   <div class="card">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
@@ -64,6 +73,7 @@
     <button data-t="facturas" class="on">Facturas</button>
     <button data-t="resumen">Resumen</button>
     <button data-t="clientes">Clientes</button>
+    <button data-t="limites">Límites</button>
     <button data-t="ficha">Mi ficha</button>
   </div>
 
@@ -95,12 +105,16 @@
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
   </section>
+  <section id="t-limites" class="card hide"></section>
+
   <section id="t-ficha" class="card hide">
     <strong>Mis datos</strong>
     <label>CUIT (no se cambia desde acá)</label><input id="fi-cuit" disabled>
     <label>Razón social</label><input id="fi-razon">
     <label>Domicilio comercial</label><input id="fi-dom">
     <label>Condición frente al IVA</label><input id="fi-cond">
+    <label>Categoría de Monotributo (servicios)</label>
+    <select id="fi-cat"><option value="">Sin elegir</option><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option><option>G</option><option>H</option></select>
     <div class="grid">
       <div><label>Ingresos Brutos</label><input id="fi-iibb"></div>
       <div><label>Inicio de actividades</label><input id="fi-inicio" placeholder="dd/mm/aaaa"></div>
@@ -158,7 +172,7 @@ async function iniciar() {
     $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
   llenarServicios();
   if (META.bloqueado) marcarBloqueada(META.bloqueado);
-  cargarFacturas(); cargarClientes();
+  cargarFacturas(); cargarClientes(); cargarLimites();
 }
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
@@ -203,6 +217,7 @@ function pedirConfirmacion(d) {
   const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
   const no = el('button', {}, 'Cancelar');
   const pantalla = d.confirmacion === 'pantalla';
+  const alerta = d.aviso ? el('div', { class:'aviso ' + d.aviso.nivel }, '⚠ ' + d.aviso.texto) : '';
   const aviso = pantalla
     ? el('p', { class:'mut' }, 'Modo de pruebas: se confirma con el botón. En producción te llega un código por mail.')
     : el('p', { class:'mut' }, 'Te mandé un código por mail. Escribilo para emitir la factura.');
@@ -214,11 +229,11 @@ function pedirConfirmacion(d) {
         el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
         ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
         el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
-      $('frase').value = ''; cargarFacturas();
+      $('frase').value = ''; cargarFacturas(); cargarLimites();
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
   };
   no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
-  mostrar([titulo, det, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  mostrar([titulo, det, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
 }
 
 function resumenNodos(d) {
@@ -249,9 +264,45 @@ async function cargarClientes() {
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+const pesos = (v) => money(v);
+async function cargarLimites() {
+  const box = $('t-limites');
+  try {
+    const l = await api('/api/limites');
+    const chip = $('chip-lim');
+    if (l.porcentaje !== null && l.porcentaje >= l.umbrales.verde_hasta) {
+      chip.className = 'aviso ' + l.color; chip.textContent = `Monotributo: ${Math.round(l.porcentaje * 100)}% del tope (categoría ${l.categoria}) — tocá para ver`;
+      chip.onclick = () => document.querySelector('[data-t=limites]').click();
+    } else chip.className = 'aviso hide';
+    const nodos = [];
+    if (l.ambiente !== 'produccion') nodos.push(el('div', { class:'mut' }, 'Estás en pruebas: acá se cuentan las facturas de homologación, solo para ver cómo funciona.'));
+    if (l.porcentaje !== null) {
+      nodos.push(el('div', { class:'mut' }, `Últimos 12 meses · categoría ${l.categoria}`),
+        el('div', { class:'big' }, `${pesos(l.total_12m)} de ${pesos(l.tope)} · ${(l.porcentaje * 100).toFixed(1).replace('.', ',')}%`),
+        el('div', { class:'barra' }, el('i', { class:l.color, style:`width:${Math.min(100, l.porcentaje * 100)}%` })),
+        el('div', { class:'mut', style:'margin-top:6px' }, parseFloat(l.restante) >= 0 ? `Te quedan ${pesos(l.restante)} hasta el tope.` : `Superaste el tope por ${pesos(-parseFloat(l.restante))}.`));
+    } else nodos.push(el('div', { class:'big' }, `${pesos(l.total_12m)} en los últimos 12 meses`));
+    for (const a of l.avisos) nodos.push(el('div', { class:'aviso ' + a.nivel }, '⚠ ' + a.texto));
+    nodos.push(el('div', { class:'mut', style:'margin-top:12px' }, 'Mes a mes: % del tope anual dividido en 12'),
+      el('div', { class:'meses' }, ...l.meses.map(m => el('div', { class:'mes ' + m.color }, m.etiqueta, el('b', {}, pesos(m.total)), m.porcentaje === null ? '—' : Math.round(m.porcentaje * 100) + '%'))),
+      el('div', { class:'mut', style:'margin-top:10px' }, `Verde: menos del ${Math.round(l.umbrales.verde_hasta * 100)}% · Amarillo: hasta ${Math.round(l.umbrales.amarillo_hasta * 100)}% · Rojo: ${Math.round(l.umbrales.amarillo_hasta * 100)}% o más.`));
+    const ent = {}; const form = el('div', { style:'margin-top:14px' });
+    const vig = el('input', { type:'date', value:l.vigente_desde });
+    form.append(el('strong', {}, 'Topes anuales (servicios)'),
+      el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)}. ${l.escala_editada ? 'Cargados por vos.' : 'Valores de referencia tomados de sitios secundarios, NO de ARCA: confirmalos en arca.gob.ar y corregilos acá si difieren.'}`));
+    const g = el('div', { class:'grid' });
+    for (const c of Object.keys(l.topes)) { ent[c] = el('input', { inputmode:'decimal', value:l.topes[c] }); g.append(el('div', {}, el('label', {}, 'Categoría ' + c), ent[c])); }
+    const msg = el('span', { class:'mut' });
+    const guardar = el('button', { class:'main', onclick:async () => { msg.className = 'mut'; msg.textContent = ''; try { await api('/api/limites/escala', { vigente_desde:vig.value, topes:Object.fromEntries(Object.entries(ent).map(([c, i]) => [c, i.value])) }); msg.className = 'good'; msg.textContent = 'Guardado.'; cargarLimites(); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Guardar topes');
+    form.append(g, el('label', {}, 'Vigentes desde'), vig, el('p', {}, guardar, ' ', msg));
+    nodos.push(form);
+    box.replaceChildren(...nodos);
+  } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
 function pintarFicha(f) {
   $('fi-cuit').value = f.cuit; $('fi-razon').value = f.razon_social; $('fi-dom').value = f.domicilio;
-  $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-inicio').value = f.inicio_actividades;
+  $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-cat').value = f.categoria || ''; $('fi-inicio').value = f.inicio_actividades;
   const nodos = [];
   for (const amb of ['produccion', 'homologacion']) {
     const lista = f.puntos_venta.filter(p => p.ambiente === amb);
@@ -280,7 +331,8 @@ $('pv-guardar').onclick = async () => {
 $('fi-guardar').onclick = async () => {
   const m = $('fi-msg'); m.className = 'mut'; m.textContent = '';
   try {
-    pintarFicha(await api('/api/ficha', { razon_social:$('fi-razon').value, domicilio:$('fi-dom').value, condicion_iva:$('fi-cond').value, ingresos_brutos:$('fi-iibb').value, inicio_actividades:$('fi-inicio').value }));
+    pintarFicha(await api('/api/ficha', { razon_social:$('fi-razon').value, domicilio:$('fi-dom').value, condicion_iva:$('fi-cond').value, ingresos_brutos:$('fi-iibb').value, inicio_actividades:$('fi-inicio').value, categoria:$('fi-cat').value }));
+    cargarLimites();
     m.className = 'good'; m.textContent = 'Guardado.';
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
@@ -304,7 +356,8 @@ $('r-ver').onclick = async () => {
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const t of ['facturas', 'resumen', 'clientes', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  for (const t of ['facturas', 'resumen', 'clientes', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  if (b.dataset.t === 'limites') cargarLimites();
   if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
 });
 iniciar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_file
 
-from clarita import ficha, panico, pedidos, tablas
+from clarita import ficha, monotributo, panico, pedidos, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -62,9 +62,26 @@ def _ficha_json(cfg, db) -> dict:
         "condicion_iva": e["condicion_iva"],
         "ingresos_brutos": e["ingresos_brutos"],
         "inicio_actividades": e["inicio_actividades"],
+        "categoria": e["categoria"],
         "ambiente": cfg.ambiente,
         "puntos_venta": [_pv_json(p) for p in db.puntos_venta()],
     }
+
+
+def _limites_json(cfg, db) -> dict:
+    ficha.sembrar(cfg, db)
+    hoy = date.today()
+    a, m = monotributo._meses(hoy)[0]
+    escala = monotributo.cargar_escala(db)
+    facturas = db.facturado_entre(date(a, m, 1).isoformat(), hoy.isoformat(), cfg.ambiente)
+    sit = monotributo.situacion(escala, db.emisor()["categoria"], facturas, hoy)
+    sit.update(
+        ambiente=cfg.ambiente,
+        topes=escala["topes"],
+        escala_editada=escala["editada"],
+        umbrales={"verde_hasta": monotributo.VERDE_HASTA, "amarillo_hasta": monotributo.AMARILLO_HASTA},
+    )
+    return sit
 
 
 def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) -> dict:
@@ -162,7 +179,9 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase)  # por servicio o predeterminado
         pid = pedidos.pedir(cfg, db, f"#{cliente.id}", a.monto, a.detalle, punto_venta=pv)
         alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
+        aviso = monotributo.aviso_por_factura(_limites_json(cfg, db), a.monto)
         return {
+            "aviso": aviso,
             "punto_venta": pv,
             "servicio": alias or "",
             "tipo": "facturar",
@@ -210,8 +229,11 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
             datetime.strptime(inicio, "%d/%m/%Y")
         except ValueError as exc:
             raise ValueError("La fecha de inicio de actividades debe ser dd/mm/aaaa.") from exc
+        categoria = str(d.get("categoria", "")).strip().upper()
+        if categoria and categoria not in monotributo.TOPES_DEFECTO:
+            raise ValueError("La categoría de servicios va de la A a la H.")
         ficha.sembrar(cfg, db)
-        db.guardar_emisor(dict(razon_social=razon, domicilio=dom, condicion_iva=cond, ingresos_brutos=iibb, inicio_actividades=inicio))
+        db.guardar_emisor(dict(razon_social=razon, domicilio=dom, condicion_iva=cond, ingresos_brutos=iibb, inicio_actividades=inicio, categoria=categoria))
         db.auditar("ficha_editada", "datos del emisor")
         return _ficha_json(cfg, db)
 
@@ -249,6 +271,19 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         db.borrar_punto_venta(int(d.get("numero", 0)), str(d.get("ambiente", "")))
         db.auditar("punto_venta_borrado", f"{d.get('ambiente')} {d.get('numero')}")
         return _ficha_json(cfg, db)
+
+    @app.get("/api/limites")
+    @api
+    def limites():
+        return _limites_json(cfg, db)
+
+    @app.post("/api/limites/escala")
+    @api
+    def limites_escala():
+        d = request.json or {}
+        monotributo.guardar_escala(db, str(d.get("vigente_desde", "")), d.get("topes") or {})
+        db.auditar("escala_monotributo_editada", str(d.get("vigente_desde")))
+        return _limites_json(cfg, db)
 
     @app.post("/api/cancelar")
     @api
