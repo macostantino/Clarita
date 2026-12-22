@@ -1,0 +1,7 @@
+config.ini
+certs/
+data/
+facturas/
+tests/
+.venv/
+*.key

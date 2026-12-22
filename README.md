@@ -37,6 +37,34 @@ En la pestaña **Agenda** cargás las facturas que se repiten (cliente, importe,
 
 `python -m clarita agenda` lista los vencimientos y `python -m clarita agenda --avisar` manda un mail con los que vencen hoy (sirve para una tarea programada de Windows).
 
+## Versión publicada (Vercel + Neon + Google KMS)
+
+La misma app, para usarla desde el teléfono. Cambia el acceso y dónde vive todo:
+
+- **Acceso:** passkeys (Face ID, huella o PIN del teléfono), sin contraseñas. El primer dispositivo se registra con una *clave de alta* (`CLARITA_ENROLL_KEY`); después, agregar otro exige tener sesión. Las sesiones duran 12 h (2 h sin usar), se guardan hasheadas y se cortan todas con el botón de pánico. Intentos fallidos limitados.
+- **Datos:** Postgres (Neon). Los tickets de ARCA y los PDF se guardan en la base (la nube no tiene disco).
+- **Clave de ARCA:** en Google Cloud KMS, sin ninguna clave guardada en Vercel (federación OIDC). En homologación se puede usar `ARCA_CERT_PEM` y `ARCA_KEY_PEM` como variables *Sensitive*; en producción **no se permite**.
+- **Confirmación:** siempre código por mail (Resend). El modo «pantalla» solo existe en homologación.
+- **Agenda:** un cron diario (`/api/cron/agenda`, protegido con `CRON_SECRET`) te manda por mail lo que toca facturar. No emite nada.
+
+Variables de entorno (todas en Vercel; las marcadas con 🔒 como *Sensitive*):
+
+| Variable | Qué es |
+|---|---|
+| `DATABASE_URL` 🔒 | cadena de conexión de Neon (con `?sslmode=require`) |
+| `CLARITA_ORIGIN` | dirección pública, `https://…` (también se usa para aceptar solo ese host) |
+| `CLARITA_SECRETO` 🔒 | texto al azar de 32+ caracteres (firma los códigos del mail) |
+| `CLARITA_ENROLL_KEY` 🔒 | clave de alta del primer dispositivo (16+ caracteres) |
+| `CRON_SECRET` 🔒 | texto al azar; Vercel lo manda al cron |
+| `RESEND_API_KEY` 🔒 | clave de Resend con permiso solo de envío |
+| `CLARITA_CUIT`, `CLARITA_RAZON_SOCIAL`, `CLARITA_DOMICILIO` | tus datos (la ficha se edita después desde la página) |
+| `CLARITA_EMAIL_A` | tu mail, donde llegan los códigos |
+| `CLARITA_AMBIENTE` | `homologacion` (por defecto) o `produccion` |
+| `CLARITA_KMS_VERSION`, `CLARITA_ARCA_CERT_PEM`, `CLARITA_GCP_AUDIENCIA`, `CLARITA_GCP_CUENTA` | firma con KMS (obligatorio en producción) |
+| `ARCA_CERT_PEM`, `ARCA_KEY_PEM` 🔒 | solo homologación sin KMS |
+
+Si falta algo, la página responde 503 y dice qué variable falta. El tope por factura y por día se ajustan con `CLARITA_TOPE_FACTURA`, `CLARITA_MAX_FACTURAS_DIA` y `CLARITA_MAX_IMPORTE_DIA`.
+
 ## Botón de pánico
 
 El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:

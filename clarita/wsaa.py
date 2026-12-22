@@ -116,7 +116,7 @@ class FirmadorKMSCert:
 
 
 class WSAA:
-    def __init__(self, ambiente: str, certificado: Path, clave: Path, carpeta_cache: Path, sesion=None, firmador=None):
+    def __init__(self, ambiente: str, certificado: Path, clave: Path, carpeta_cache: Path, sesion=None, firmador=None, almacen=None):
         self.url = URLS[ambiente]
         self.ambiente = ambiente
         self.certificado = Path(certificado)
@@ -124,14 +124,17 @@ class WSAA:
         self.carpeta_cache = Path(carpeta_cache)
         self.sesion = sesion or requests.Session()
         self.firmador = firmador or FirmadorArchivo(self.certificado, self.clave)
+        self.almacen = almacen  # None = archivo en disco; en la nube, la base de datos
 
     def _cache(self, servicio: str) -> Path:
         return self.carpeta_cache / f"ta_{servicio}_{self.ambiente}.json"
 
     def ticket(self, servicio: str = "wsfe") -> Ticket:
         cache = self._cache(servicio)
-        if cache.exists():
-            d = json.loads(cache.read_text())
+        clave_db = f"ta:{self.ambiente}:{servicio}"
+        crudo = self.almacen.leer(clave_db) if self.almacen else (cache.read_text() if cache.exists() else None)
+        if crudo:
+            d = json.loads(crudo)
             t = Ticket(d["token"], d["sign"], datetime.fromisoformat(d["vence"]))
             if t.vigente():
                 return t
@@ -143,10 +146,27 @@ class WSAA:
             timeout=60,
         )
         t = parsear_respuesta(resp.text)
+        nuevo = json.dumps({"token": t.token, "sign": t.sign, "vence": t.vence.isoformat()})
+        if self.almacen:
+            self.almacen.escribir(clave_db, nuevo)
+            return t
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"token": t.token, "sign": t.sign, "vence": t.vence.isoformat()}))
+        cache.write_text(nuevo)
         try:
             cache.chmod(0o600)
         except OSError:
             pass
         return t
+
+
+class AlmacenDB:
+    """Guarda los tickets de ARCA en la base (la nube no tiene disco permanente)."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def leer(self, clave: str):
+        return self.db.sistema_get(clave)
+
+    def escribir(self, clave: str, valor: str) -> None:
+        self.db.sistema_set(clave, valor)

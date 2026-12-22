@@ -51,8 +51,22 @@
 </head>
 <body>
 <main>
-  <header><h1>Clarita</h1><span id="amb" class="badge"></span></header>
+  <header><h1>Clarita</h1><span id="amb" class="badge"></span>
+    <button id="salir" class="hide" type="button">Salir</button></header>
 
+  <section id="login" class="card hide">
+    <div class="big">Clarita</div>
+    <p class="mut" id="login-txt"></p>
+    <div id="login-alta" class="hide">
+      <label>Clave de alta (la que pusiste en el servidor)</label>
+      <input id="login-clave" type="password" autocomplete="off">
+      <label>Nombre de este dispositivo</label>
+      <input id="login-nombre" placeholder="ej: iPhone de Marco">
+    </div>
+    <p class="row"><button class="main" id="login-entrar">Entrar con Face ID / huella</button>
+      <button id="login-registrar" class="hide">Registrar este dispositivo</button></p>
+    <div id="login-msg" class="mut"></div>
+  </section>
   <div id="bloqueo" class="banner hide"></div>
   <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
   <div id="agenda-hoy"></div>
@@ -125,6 +139,7 @@
     </div>
     <p><button class="main" id="fi-guardar">Guardar mis datos</button> <span id="fi-msg" class="mut"></span></p>
     <div id="fi-lim"></div>
+    <div id="fi-disp"></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Puntos de venta por servicio</strong>
     <p class="mut">Cada servicio tiene su punto de venta. Al escribir «facturale 50.000 a pedro inmobiliario», Clarita usa el del servicio que nombrás; si no nombrás ninguno, el predeterminado.</p>
@@ -157,9 +172,10 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 async function api(path, body) {
-  const opts = body === undefined ? {} : { method:'POST', headers:{ 'Content-Type':'application/json', 'X-Token':TOKEN }, body:JSON.stringify(body) };
+  const opts = body === undefined ? {} : { method:'POST', headers:{ 'Content-Type':'application/json', 'X-Token':TOKEN, 'X-Clarita':'1' }, body:JSON.stringify(body) };
   const r = await fetch(path, opts);
   let d; try { d = await r.json(); } catch { d = { error: 'Respuesta inesperada del programa.' }; }
+  if (r.status === 401 && d.error === 'auth' && !path.startsWith('/api/auth/')) { location.reload(); }
   if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
   return d;
 }
@@ -458,7 +474,71 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'ficha') fichaLimites();
   if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
 });
-iniciar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));
+// ---------- acceso con passkeys (solo en la versión publicada) ----------
+const b64u = {
+  aBuf: (t) => { t = t.replace(/-/g, '+').replace(/_/g, '/'); const bin = atob(t + '==='.slice((t.length + 3) % 4)); return Uint8Array.from(bin, c => c.charCodeAt(0)).buffer; },
+  deBuf: (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+};
+function opcionesCrear(o) {
+  o.challenge = b64u.aBuf(o.challenge); o.user.id = b64u.aBuf(o.user.id);
+  (o.excludeCredentials || []).forEach(c => c.id = b64u.aBuf(c.id)); return o;
+}
+function opcionesPedir(o) { o.challenge = b64u.aBuf(o.challenge); (o.allowCredentials || []).forEach(c => c.id = b64u.aBuf(c.id)); return o; }
+async function registrarDispositivo(clave, nombre) {
+  const r = await api('/api/auth/registro/opciones', { clave });
+  const c = await navigator.credentials.create({ publicKey: opcionesCrear(r.opciones) });
+  await api('/api/auth/registro/verificar', { desafio: r.desafio, nombre, credencial: {
+    id: c.id, rawId: b64u.deBuf(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults(),
+    authenticatorAttachment: c.authenticatorAttachment || undefined,
+    response: { clientDataJSON: b64u.deBuf(c.response.clientDataJSON), attestationObject: b64u.deBuf(c.response.attestationObject),
+                transports: c.response.getTransports ? c.response.getTransports() : [] } } });
+}
+async function entrarConPasskey() {
+  const r = await api('/api/auth/login/opciones', {});
+  const c = await navigator.credentials.get({ publicKey: opcionesPedir(r.opciones) });
+  await api('/api/auth/login/verificar', { desafio: r.desafio, credencial: {
+    id: c.id, rawId: b64u.deBuf(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults(),
+    response: { clientDataJSON: b64u.deBuf(c.response.clientDataJSON), authenticatorData: b64u.deBuf(c.response.authenticatorData),
+                signature: b64u.deBuf(c.response.signature), userHandle: c.response.userHandle ? b64u.deBuf(c.response.userHandle) : null } } });
+}
+function pantallaIngreso(est) {
+  $('login').classList.remove('hide');
+  for (const id of ['f', 'chips', 'chip-lim', 'agenda-hoy']) { const n = $(id); if (n) (n.closest('.card') || n).classList.add('hide'); }
+  document.querySelector('.tabs').classList.add('hide');
+  $('login-txt').textContent = est.hay_dispositivos
+    ? 'Entrá con Face ID, huella o el PIN de tu teléfono.'
+    : 'Primera vez: registrá este dispositivo con la clave de alta que configuraste en el servidor.';
+  $('login-entrar').classList.toggle('hide', !est.hay_dispositivos);
+  $('login-registrar').classList.toggle('hide', est.hay_dispositivos);
+  $('login-alta').classList.toggle('hide', est.hay_dispositivos);
+  const msg = (t, bad) => { $('login-msg').className = bad ? 'err' : 'mut'; $('login-msg').textContent = t; };
+  const hacer = (fn) => async () => { msg(''); try { await fn(); location.reload(); } catch (e) { msg(e.name === 'NotAllowedError' ? 'Se canceló la verificación.' : e.message, true); } };
+  $('login-entrar').onclick = hacer(entrarConPasskey);
+  $('login-registrar').onclick = hacer(() => registrarDispositivo($('login-clave').value, $('login-nombre').value || 'Mi dispositivo'));
+}
+async function arrancar() {
+  let est = null;
+  try { est = await api('/api/auth/estado'); } catch { est = null; }   // en la versión local esa ruta no existe
+  if (est && !est.autenticado) return pantallaIngreso(est);
+  if (est) { $('salir').classList.remove('hide'); dispositivosPanel(); }
+  await iniciar();
+}
+$('salir').onclick = async () => { try { await api('/api/auth/salir', {}); } catch {} location.reload(); };
+async function dispositivosPanel() {
+  const box = $('fi-disp');
+  async function pintar() {
+    const d = await api('/api/auth/dispositivos');
+    const nombre = el('input', { placeholder:'nombre de este dispositivo' });
+    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Dispositivos autorizados'),
+      el('p', { class:'mut' }, `${d.sesiones} sesión(es) abierta(s). Si perdés un teléfono, revocalo acá o con el botón de pánico.`),
+      ...d.dispositivos.map(x => el('div', { class:'item' }, el('div', {}, x.nombre, el('div', { class:'mut' }, 'desde ' + x.creado.slice(0, 10))),
+        el('button', { type:'button', onclick:async () => { if (confirm('¿Revocar este dispositivo?')) { await api('/api/auth/dispositivos/revocar', { id:x.id }); pintar(); } } }, 'Revocar'))),
+      el('label', {}, 'Agregar este dispositivo'), nombre,
+      el('p', {}, el('button', { type:'button', onclick:async () => { try { await registrarDispositivo('', nombre.value || 'Otro dispositivo'); pintar(); } catch (e) { alert(e.message); } } }, 'Registrar')));
+  }
+  pintar().catch(() => {});
+}
+arrancar().catch(e => mostrar([el('div', { class:'err' }, e.message)]));
 </script>
 </body>
 </html>

@@ -16,8 +16,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from urllib.parse import urlparse
+
 from flask import Flask, Response, abort, jsonify, request, send_file
 
+from clarita.auth import AuthError
 from clarita import agenda, ficha, monotributo, panico, pedidos, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
@@ -115,17 +118,40 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
     }
 
 
-def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
+COOKIE = "clarita_sesion"
+RUTAS_ABIERTAS = {"/", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
+                  "/api/auth/login/opciones", "/api/auth/login/verificar"}
+
+
+def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: str = "", cron_secreto: str = "") -> Flask:
+    """`acceso` (passkeys) activa el modo publicado: sin sesión no se ve ni se hace nada."""
     app = Flask(__name__)
     token = secrets.token_urlsafe(32)
-    hosts = {f"127.0.0.1:{puerto}", f"localhost:{puerto}"}
+    nube = acceso is not None
+    hosts = {urlparse(origen).netloc} if nube else {f"127.0.0.1:{puerto}", f"localhost:{puerto}"}
+    seguro = origen.startswith("https://")
+
+    def cookie():
+        return request.cookies.get(COOKIE)
+
+    def de_donde() -> str:
+        return (request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip())[:64]
 
     @app.before_request
     def proteger():
         if request.host not in hosts:
             abort(403)
+        if nube and request.path == "/api/cron/agenda":
+            return  # tiene su propia clave (CRON_SECRET)
+        if nube and request.path not in RUTAS_ABIERTAS:
+            if not acceso.sesion_valida(cookie()):
+                return jsonify(error="auth"), 401
         if request.method == "POST":
-            if not secrets.compare_digest(request.headers.get("X-Token", ""), token):
+            if nube:
+                # SameSite=Strict ya frena otras páginas; esto es la segunda barrera.
+                if request.headers.get("X-Clarita") != "1" or request.headers.get("Origin", origen) != origen:
+                    abort(403)
+            elif not secrets.compare_digest(request.headers.get("X-Token", ""), token):
                 abort(403)
             if not request.is_json:
                 abort(415)
@@ -139,6 +165,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Content-Security-Policy"] = CSP
+        if seguro:
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
         return resp
 
     def api(fn):
@@ -157,7 +185,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
 
     @app.get("/")
     def inicio():
-        return Response(HTML.read_text(encoding="utf-8").replace("__TOKEN__", token), mimetype="text/html")
+        return Response(HTML.read_text(encoding="utf-8").replace("__TOKEN__", "nube" if nube else token), mimetype="text/html")
 
     @app.get("/api/meta")
     @api
@@ -173,10 +201,100 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
             "kms": kms is not None,
         }
 
+    if nube:
+        def _respuesta_sesion(tok, extra=None):
+            r = jsonify({"ok": True, **(extra or {})})
+            r.set_cookie(COOKIE, tok, max_age=12 * 3600, httponly=True, secure=seguro, samesite="Strict", path="/")
+            return r
+
+        def _auth(fn):
+            def envoltura(*a, **k):
+                try:
+                    return fn(*a, **k)
+                except AuthError as exc:
+                    return jsonify(error=str(exc)), exc.codigo
+                except (ValueError, KeyError) as exc:
+                    return jsonify(error=f"Pedido inválido: {exc}"), 400
+
+            envoltura.__name__ = fn.__name__
+            return envoltura
+
+        @app.get("/api/auth/estado")
+        @_auth
+        def auth_estado():
+            return jsonify(acceso.estado(cookie()))
+
+        @app.post("/api/auth/registro/opciones")
+        @_auth
+        def auth_registro_opciones():
+            d = request.json or {}
+            return jsonify(acceso.opciones_registro(cookie(), str(d.get("clave", "")), de_donde()))
+
+        @app.post("/api/auth/registro/verificar")
+        @_auth
+        def auth_registro_verificar():
+            d = request.json or {}
+            tok = acceso.verificar_registro(cookie(), d["desafio"], d["credencial"], str(d.get("nombre", "")), de_donde(),
+                                            request.headers.get("User-Agent", ""))
+            return _respuesta_sesion(tok) if tok else jsonify({"ok": True})
+
+        @app.post("/api/auth/login/opciones")
+        @_auth
+        def auth_login_opciones():
+            return jsonify(acceso.opciones_login(de_donde()))
+
+        @app.post("/api/auth/login/verificar")
+        @_auth
+        def auth_login_verificar():
+            d = request.json or {}
+            return _respuesta_sesion(acceso.verificar_login(d["desafio"], d["credencial"], de_donde(), request.headers.get("User-Agent", "")))
+
+        @app.post("/api/auth/salir")
+        @_auth
+        def auth_salir():
+            acceso.salir(cookie())
+            r = jsonify({"ok": True})
+            r.delete_cookie(COOKIE, path="/")
+            return r
+
+        @app.get("/api/auth/dispositivos")
+        @_auth
+        def auth_dispositivos():
+            return jsonify(acceso.dispositivos())
+
+        @app.post("/api/auth/dispositivos/revocar")
+        @_auth
+        def auth_revocar():
+            n = acceso.db.revocar_credenciales(str((request.json or {}).get("id", "")))
+            db.auditar("dispositivo_revocado", str((request.json or {}).get("id", ""))[:20])
+            return jsonify({"revocados": n, **acceso.dispositivos()})
+
+        @app.get("/api/cron/agenda")
+        def cron_agenda():
+            """La llama Vercel Cron todos los días: te avisa por mail lo que toca facturar. No emite nada."""
+            esperado = f"Bearer {cron_secreto}"
+            if not cron_secreto or not secrets.compare_digest(request.headers.get("Authorization", ""), esperado):
+                abort(403)
+            if db.bloqueado():
+                return jsonify(enviado=False, motivo="bloqueada")
+            vencidas = [x for x in agenda.listar(db, date.today()) if x["estado"] == "vencida"]
+            if vencidas and cfg.email.habilitado and cfg.email.enviar_a:
+                from clarita import mailer
+
+                mailer.enviar(cfg.email, [cfg.email.enviar_a], "Clarita: hoy te toca facturar", agenda.texto_aviso(vencidas))
+                return jsonify(enviado=True, cantidad=len(vencidas))
+            return jsonify(enviado=False, cantidad=len(vencidas))
+
     @app.post("/api/panico")
     @api
     def boton_panico():
         res = panico.activar(cfg, db, kms)
+        if nube:  # además: nadie sigue adentro y hay que volver a registrar un dispositivo
+            try:
+                ses, creds = acceso.cortar_todo()
+                res.append(("Cerrar todas las sesiones y revocar los dispositivos", True, f"{ses} sesión(es), {creds} dispositivo(s)"))
+            except Exception as exc:
+                res.append(("Cerrar todas las sesiones y revocar los dispositivos", False, f"{type(exc).__name__}: {exc}"))
         return {
             "pasos": [{"paso": n, "ok": ok, "detalle": d} for n, ok, d in res],
             "arca": panico.PASOS_ARCA,
@@ -425,12 +543,15 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
     @app.get("/factura/<int:factura_id>.pdf")
     def pdf(factura_id: int):
         try:
-            ruta = Path(db.factura(factura_id)["pdf"] or "").resolve()
+            f = db.factura(factura_id)
         except LookupError:
             abort(404)
-        if not ruta.is_file() or cfg.carpeta_pdf.resolve() not in ruta.parents:
-            abort(404)
-        return send_file(ruta, mimetype="application/pdf")
+        ruta = Path(f["pdf"] or "").resolve() if f["pdf"] else None
+        if ruta and ruta.is_file() and cfg.carpeta_pdf.resolve() in ruta.parents:
+            return send_file(ruta, mimetype="application/pdf")
+        if f["pdf_datos"]:  # versión publicada: el PDF se guarda en la base, no en disco
+            return Response(bytes(f["pdf_datos"]), mimetype="application/pdf")
+        abort(404)
 
     @app.get("/api/clientes")
     @api

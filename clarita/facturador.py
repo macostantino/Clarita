@@ -161,6 +161,7 @@ class Facturador:
             cae=aut.cae,
             cae_vto=aut.cae_vto.isoformat(),
             pdf=str(ruta_pdf),
+            pdf_datos=Path(ruta_pdf).read_bytes(),  # copia en la base: en la nube no hay disco permanente
         )
         enviados: list[str] = []
         if enviar_mail and cfg.email.habilitado:

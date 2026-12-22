@@ -41,6 +41,7 @@ def activar(cfg, db, kms=None, motivo: str = "botón de pánico", enviar=None) -
         for f in cfg.carpeta_datos.glob("ta_*.json"):
             f.unlink()
             n += 1
+        n += db.borrar_sistema("ta:")  # versión publicada: los tickets viven en la base
         return f"{n} ticket(s) de ARCA borrados"
 
     paso("Borrar los tickets de acceso a ARCA guardados", borrar_tickets)

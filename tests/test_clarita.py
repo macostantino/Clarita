@@ -991,3 +991,152 @@ def test_web_agenda_propone_y_avanza_al_emitir(web):
     # límites en la ficha: fecha de actualización y aviso
     l = c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()
     assert l["actualizada"] and l["escala_estado"]["proxima_actualizacion"] and "E" in l["escala_estado"]["verificadas"]
+
+
+# --- versión publicada: acceso por passkey, configuración y PDF en la base ---
+ORIGEN = "https://clarita.test"
+ENV_BASE = {
+    "CLARITA_CUIT": "20123456786", "CLARITA_RAZON_SOCIAL": "M", "CLARITA_DOMICILIO": "D",
+    "DATABASE_URL": "postgresql://u:p@h/db", "CLARITA_ORIGIN": ORIGEN, "CLARITA_SECRETO": "s" * 40,
+    "CLARITA_ENROLL_KEY": "k" * 20, "ARCA_CERT_PEM": "CERT", "ARCA_KEY_PEM": "KEY",
+}
+
+
+def test_config_nube_exige_lo_seguro(tmp_path):
+    from clarita.config import ConfigError, desde_entorno
+
+    cfg, extra = desde_entorno(dict(ENV_BASE), tmp_path)
+    assert cfg.ambiente == "homologacion" and extra["origen"] == ORIGEN and extra["kms"] is None
+    assert (tmp_path / "arca.key").read_text() == "KEY"
+    casos = [
+        ({"DATABASE_URL": ""}, "Faltan variables"),
+        ({"CLARITA_SECRETO": "corto"}, "al menos 32"),
+        ({"CLARITA_ENROLL_KEY": "corta"}, "al menos 16"),
+        ({"CLARITA_ORIGIN": "http://clarita.test"}, "https://"),
+        ({"DATABASE_URL": "sqlite:///x"}, "Postgres"),
+        ({"CLARITA_AMBIENTE": "produccion"}, "KMS"),  # producción sin KMS: la clave no puede ir en una variable
+        ({"ARCA_KEY_PEM": ""}, "Falta la firma"),
+        ({"CLARITA_CONFIRMACION": "pantalla", "CLARITA_AMBIENTE": "produccion", "CLARITA_KMS_VERSION": "v", "CLARITA_ARCA_CERT_PEM": "c", "CLARITA_GCP_AUDIENCIA": "a", "CLARITA_GCP_CUENTA": "c"}, "pantalla"),
+        ({"CLARITA_KMS_VERSION": "v"}, "faltan CLARITA_ARCA_CERT_PEM"),
+    ]
+    for cambio, texto in casos:
+        with pytest.raises(ConfigError, match=texto):
+            desde_entorno({**ENV_BASE, **cambio}, tmp_path)
+    prod, extra = desde_entorno({**ENV_BASE, "CLARITA_AMBIENTE": "produccion", "CLARITA_KMS_VERSION": "projects/p/x/cryptoKeyVersions/1",
+                                 "CLARITA_ARCA_CERT_PEM": "c", "CLARITA_GCP_AUDIENCIA": "a", "CLARITA_GCP_CUENTA": "s@p.iam"}, tmp_path)
+    assert prod.produccion and extra["kms"]["version"].endswith("/1") and prod.seguridad.confirmacion == "mail"
+
+
+@pytest.fixture
+def nube(pedidos_env):
+    from clarita.auth import Acceso
+    from clarita.web import crear_app
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cfg.seguridad.confirmacion = "pantalla"
+    reloj = {"t": datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)}
+    acceso = Acceso(f.db, "clarita.test", ORIGEN, clave_alta="k" * 20, reloj=lambda: reloj["t"])
+    app = crear_app(cfg, f.db, f, acceso=acceso, origen=ORIGEN, cron_secreto="cron-secreto")
+    return app.test_client(), acceso, f, cfg, reloj
+
+
+def _entrar(c, acceso):
+    """Abre una sesión como si hubiera pasado el login (la verificación criptográfica se prueba en el navegador)."""
+    tok = acceso._crear_sesion("test")
+    c.set_cookie("clarita_sesion", tok, domain="clarita.test")
+    return tok
+
+
+def test_nube_sin_sesion_no_se_ve_nada(nube):
+    c, acceso, f, cfg, reloj = nube
+    g = lambda r: c.get(r, base_url=ORIGEN)  # noqa: E731
+    assert g("/api/meta").status_code == 401 and g("/api/facturas").status_code == 401
+    assert g("/factura/1.pdf").status_code == 401 and g("/api/limites").status_code == 401
+    assert g("/").status_code == 200 and "__TOKEN__" not in g("/").text  # la página sola no tiene datos
+    assert g("/api/auth/estado").get_json() == {"autenticado": False, "hay_dispositivos": False}
+    assert c.get("/api/meta", base_url="https://otro.example").status_code == 403  # otro host (URL de preview)
+    assert c.post("/api/decir", json={"frase": "x"}, base_url=ORIGEN).status_code == 401
+    assert "Strict-Transport-Security" in g("/").headers
+
+
+def test_nube_sesion_y_barreras_de_escritura(nube):
+    c, acceso, f, cfg, reloj = nube
+    _entrar(c, acceso)
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 200
+    post = lambda ruta, datos, h=None: c.post(ruta, json=datos, base_url=ORIGEN, headers=({"X-Clarita": "1"} if h is None else h))  # noqa: E731
+    assert post("/api/clientes", {}, h={}).status_code == 403  # sin X-Clarita: parece otra página
+    assert post("/api/cancelar", {"pedido": 1}, h={"X-Clarita": "1", "Origin": "https://evil.example"}).status_code == 403
+    assert c.post("/api/cancelar", data="x", base_url=ORIGEN, headers={"X-Clarita": "1"}).status_code == 415
+    assert post("/api/cancelar", {"pedido": 999}).status_code != 403  # pasa las barreras (el error es otro)
+    # inactividad: a las 2 h sin usarla, se cierra
+    reloj["t"] += timedelta(hours=2, minutes=1)
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 401
+
+
+def test_nube_sesion_vence_a_las_12_horas_y_se_revoca(nube):
+    c, acceso, f, cfg, reloj = nube
+    tok = _entrar(c, acceso)
+    for _ in range(11):  # activa cada hora: no vence por inactividad
+        reloj["t"] += timedelta(hours=1)
+        assert acceso.sesion_valida(tok)
+    reloj["t"] += timedelta(hours=1, minutes=1)
+    assert not acceso.sesion_valida(tok)  # tope absoluto de 12 h
+    tok2 = _entrar(c, acceso)
+    acceso.salir(tok2)
+    assert not acceso.sesion_valida(tok2)
+    tok3 = _entrar(c, acceso)
+    assert acceso.cortar_todo()[0] >= 1 and not acceso.sesion_valida(tok3)
+
+
+def test_nube_alta_con_clave_y_bloqueo_por_intentos(nube):
+    from clarita.auth import AuthError
+
+    c, acceso, f, cfg, reloj = nube
+    for _ in range(5):
+        with pytest.raises(AuthError, match="no es correcta"):
+            acceso.opciones_registro(None, "mala", "1.2.3.4")
+    with pytest.raises(AuthError, match="Demasiados") as e:
+        acceso.opciones_registro(None, "k" * 20, "1.2.3.4")  # ni con la clave buena, ese origen quedó bloqueado
+    assert e.value.codigo == 429
+    assert acceso.opciones_registro(None, "k" * 20, "5.6.7.8")["desafio"]  # otro origen sí
+    reloj["t"] += timedelta(minutes=16)  # la ventana se vence
+    assert acceso.opciones_registro(None, "k" * 20, "1.2.3.4")["desafio"]
+    # con un dispositivo ya registrado, agregar otro exige sesión (la clave de alta ya no alcanza)
+    f.db.agregar_credencial("abc", "pk", 0, "tel", "2026-12-22T12:00:00+00:00")
+    with pytest.raises(AuthError, match="iniciado sesión"):
+        acceso.opciones_registro(None, "k" * 20, "9.9.9.9")
+    tok = acceso._crear_sesion("t")
+    assert acceso.opciones_registro(tok, "", "9.9.9.9")["opciones"]["challenge"]
+    # el desafío sirve una sola vez
+    d = acceso.opciones_login("9.9.9.9")
+    assert f.db.usar_desafio(d["desafio"], "login", "2026-12-22T12:00:00+00:00") and not f.db.usar_desafio(d["desafio"], "login", "2026-12-22T12:00:00+00:00")
+
+
+def test_nube_cron_y_pdf_en_la_base(nube):
+    c, acceso, f, cfg, reloj = nube
+    assert c.get("/api/cron/agenda", base_url=ORIGEN).status_code == 403
+    assert c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer mala"}).status_code == 403
+    r = c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer cron-secreto"})
+    assert r.status_code == 200 and r.get_json()["enviado"] is False
+    # el PDF se sirve desde la base aunque el archivo no exista
+    cli = f.db.clientes()[0]
+    fid = f.db.registrar_factura(cliente_id=cli.id, ambiente="homologacion", fecha="2026-12-22", punto_venta=1, tipo_cbte=11, numero=77,
+                                 importe=1.0, concepto=2, descripcion="x", cae="1", cae_vto="2027-12-31", pdf="/no/existe.pdf", pdf_datos=b"%PDF-1.4 prueba")
+    assert c.get(f"/factura/{fid}.pdf", base_url=ORIGEN).status_code == 401
+    _entrar(c, acceso)
+    r = c.get(f"/factura/{fid}.pdf", base_url=ORIGEN)
+    assert r.status_code == 200 and r.data.startswith(b"%PDF") and r.mimetype == "application/pdf"
+    # el listado de facturas no arrastra los PDF
+    assert "pdf_datos" not in f.db.facturas(1)[0].keys()
+
+
+def test_wsaa_guarda_el_ticket_en_la_base():
+    from clarita.wsaa import AlmacenDB
+
+    db = DB(":memory:")
+    a = AlmacenDB(db)
+    assert a.leer("ta:homologacion:wsfe") is None
+    a.escribir("ta:homologacion:wsfe", '{"x":1}')
+    assert a.leer("ta:homologacion:wsfe") == '{"x":1}'
+    a.escribir("ta:homologacion:wsfe", '{"x":2}')  # actualiza, no duplica
+    assert a.leer("ta:homologacion:wsfe") == '{"x":2}' and db.borrar_sistema("ta:") == 1 and a.leer("ta:homologacion:wsfe") is None
