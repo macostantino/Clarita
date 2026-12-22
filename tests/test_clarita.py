@@ -872,7 +872,8 @@ def test_web_limites(web):
     c, post, f, cfg = web
     hoy = date.today().isoformat()
     f.db.agregar_cliente("Zeta", 96, 7777, 5)
-    _fact(f.db, hoy, 40_000_000, 90)
+    _fact(f.db, hoy, 40_000_000, 90, amb="produccion")  # las de homologación no cuentan
+    _fact(f.db, hoy, 100_000_000, 91)
     ver = lambda: c.get("/api/limites", base_url="http://127.0.0.1:8765").get_json()  # noqa: E731
     assert ver()["porcentaje"] is None  # sin categoría todavía
     post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "Resp", "inicio_actividades": "01/08/2023", "categoria": "H"})
@@ -887,3 +888,36 @@ def test_web_limites(web):
     topes = {k: v for k, v in l["topes"].items()}
     topes["H"] = "100000000.00"
     assert post("/api/limites/escala", {"vigente_desde": "2027-01-01", "topes": topes}).get_json()["escala_editada"] is True
+
+
+def test_monotributo_ventana_como_arca():
+    from datetime import date as d_
+    from clarita import monotributo as mt
+
+    assert mt.ventana(d_(2026, 12, 21)) == (d_(2026, 1, 1), d_(2026, 12, 31), "enero 2027")
+    assert mt.ventana(d_(2026, 7, 1))[:2] == (d_(2026, 1, 1), d_(2026, 12, 31))
+    assert mt.ventana(d_(2026, 3, 10)) == (d_(2025, 7, 1), d_(2026, 6, 30), "julio 2026")
+    esc = {"vigente_desde": "2026-08-01", "topes": dict(mt.TOPES_DEFECTO), "editada": False}
+    s = mt.situacion(esc, "E", [("2026-03-01", 39_841_400), ("2026-06-01", -1_620_000)], d_(2026, 12, 21))
+    assert s["total_12m"] == "38221400.00" and len(s["meses"]) == 12  # el caso real de ARCA: 106 %
+    assert s["porcentaje"] == pytest.approx(1.0609, abs=1e-3) and "recategorizarte a la F" in s["avisos"][0]["texto"]
+    assert s["meses"][-1]["futuro"] is False and s["meses"][0]["mes"] == "2026-01"
+
+
+def test_web_ajustes_de_facturacion(web):
+    c, post, f, cfg = web
+    post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "R", "inicio_actividades": "01/08/2023", "categoria": "E"})
+    anio = date.today().year
+    l = post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "39.841.400", "nota": "antes de Clarita"}).get_json()
+    assert l["total_12m"] == "39841400.00"
+    l = post("/api/limites/ajuste", {"mes": f"{anio}-06", "importe": "-1620000", "nota": "nota de crédito"}).get_json()
+    assert l["total_12m"] == "38221400.00" and l["color"] == "rojo" and len(l["ajustes"]) == 2
+    assert post("/api/limites/ajuste", {"mes": "marzo", "importe": "5"}).status_code == 400
+    assert post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "0"}).status_code == 400
+    assert post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "abc"}).status_code == 400
+    l = post("/api/limites/ajuste/borrar", {"id": l["ajustes"][0]["id"]}).get_json()
+    assert l["total_12m"] == "-1620000.00" and len(l["ajustes"]) == 1
+    from clarita.web import _importe
+
+    assert [str(_importe(x)) for x in ("39.841.400", "4.500.000,50", "-1620000", "1234.56", "$ 2.000")] == [
+        "39841400", "4500000.50", "-1620000", "1234.56", "2000"]

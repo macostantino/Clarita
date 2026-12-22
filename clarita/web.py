@@ -13,6 +13,7 @@ import secrets
 import threading
 import webbrowser
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, request, send_file
@@ -68,14 +69,30 @@ def _ficha_json(cfg, db) -> dict:
     }
 
 
+def _importe(texto) -> Decimal:
+    """«39.841.400», «4.500.000,50», «-1620000» o «1234.56» → Decimal; negativo para notas de crédito."""
+    t = str(texto).strip().replace(" ", "").replace("$", "")
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    elif t.count(".") > 1 or (t.count(".") == 1 and len(t.split(".")[1]) == 3):
+        t = t.replace(".", "")
+    try:
+        return Decimal(t)
+    except Exception as exc:
+        raise ValueError("El importe no es un número (usá negativo para una nota de crédito).") from exc
+
+
 def _limites_json(cfg, db) -> dict:
     ficha.sembrar(cfg, db)
     hoy = date.today()
-    a, m = monotributo._meses(hoy)[0]
+    desde, hasta, _ = monotributo.ventana(hoy)
     escala = monotributo.cargar_escala(db)
-    facturas = db.facturado_entre(date(a, m, 1).isoformat(), hoy.isoformat(), cfg.ambiente)
+    # Cuenta la facturación REAL: facturas de producción de Clarita + ajustes cargados a mano.
+    facturas = db.facturado_entre(desde.isoformat(), hasta.isoformat(), "produccion")
+    facturas += [(f"{a['mes']}-01", a["importe"]) for a in db.ajustes()]
     sit = monotributo.situacion(escala, db.emisor()["categoria"], facturas, hoy)
     sit.update(
+        ajustes=[{"id": a["id"], "mes": a["mes"], "importe": str(a["importe"]), "nota": a["nota"] or ""} for a in db.ajustes()],
         ambiente=cfg.ambiente,
         topes=escala["topes"],
         escala_editada=escala["editada"],
@@ -283,6 +300,28 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None) -> Flask:
         d = request.json or {}
         monotributo.guardar_escala(db, str(d.get("vigente_desde", "")), d.get("topes") or {})
         db.auditar("escala_monotributo_editada", str(d.get("vigente_desde")))
+        return _limites_json(cfg, db)
+
+    @app.post("/api/limites/ajuste")
+    @api
+    def limites_ajuste():
+        d = request.json or {}
+        mes = str(d.get("mes", ""))
+        try:
+            datetime.strptime(mes, "%Y-%m")
+        except ValueError as exc:
+            raise ValueError("Elegí el mes del ajuste.") from exc
+        importe = _importe(d.get("importe", ""))
+        if importe == 0:
+            raise ValueError("El importe no puede ser cero.")
+        db.agregar_ajuste(mes, importe, str(d.get("nota", "")).strip()[:120] or None)
+        db.auditar("ajuste_facturacion", f"{mes} {importe}")
+        return _limites_json(cfg, db)
+
+    @app.post("/api/limites/ajuste/borrar")
+    @api
+    def limites_ajuste_borrar():
+        db.borrar_ajuste(int((request.json or {}).get("id", 0)))
         return _limites_json(cfg, db)
 
     @app.post("/api/cancelar")

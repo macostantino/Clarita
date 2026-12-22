@@ -265,6 +265,17 @@ async function cargarClientes() {
 }
 
 const pesos = (v) => money(v);
+function ajustesNodos(l) {
+  const caja = el('div', { style:'margin-top:14px' });
+  caja.append(el('strong', {}, 'Facturación fuera de Clarita'),
+    el('p', { class:'mut' }, 'ARCA cuenta TODO lo que emitiste. Acá cargás lo facturado antes de usar Clarita (por mes) y las notas de crédito, que van en negativo. Cargá solo lo que Clarita no emitió, para no contar dos veces.'));
+  for (const a of l.ajustes) caja.append(el('div', { class:'item' }, el('div', {}, `${a.mes} · ${pesos(a.importe)}`, el('div', { class:'mut' }, a.nota)),
+    el('button', { type:'button', onclick:async () => { await api('/api/limites/ajuste/borrar', { id:a.id }); cargarLimites(); } }, 'Borrar')));
+  const mes = el('input', { type:'month' }), imp = el('input', { inputmode:'decimal', placeholder:'ej: 4.500.000 o -1.620.000' }), nota = el('input', { placeholder:'nota (opcional)' }), msg = el('span', { class:'mut' });
+  const ok = el('button', { class:'main', onclick:async () => { msg.className = 'mut'; msg.textContent = ''; try { await api('/api/limites/ajuste', { mes:mes.value, importe:imp.value, nota:nota.value }); cargarLimites(); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Agregar');
+  caja.append(el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Mes'), mes), el('div', {}, el('label', {}, 'Importe'), imp)), el('label', {}, 'Nota'), nota, el('p', {}, ok, ' ', msg));
+  return caja;
+}
 async function cargarLimites() {
   const box = $('t-limites');
   try {
@@ -275,17 +286,18 @@ async function cargarLimites() {
       chip.onclick = () => document.querySelector('[data-t=limites]').click();
     } else chip.className = 'aviso hide';
     const nodos = [];
-    if (l.ambiente !== 'produccion') nodos.push(el('div', { class:'mut' }, 'Estás en pruebas: acá se cuentan las facturas de homologación, solo para ver cómo funciona.'));
+    nodos.push(el('div', { class:'mut' }, `Período de ARCA: ${fecha(l.periodo_desde)} al ${fecha(l.periodo_hasta)} (recategorización de ${l.recategorizacion}).` + (l.ambiente !== 'produccion' ? ' Las facturas de prueba no cuentan.' : '')));
     if (l.porcentaje !== null) {
-      nodos.push(el('div', { class:'mut' }, `Últimos 12 meses · categoría ${l.categoria}`),
+      nodos.push(el('div', { class:'mut' }, `Facturado en el período · categoría ${l.categoria}`),
         el('div', { class:'big' }, `${pesos(l.total_12m)} de ${pesos(l.tope)} · ${(l.porcentaje * 100).toFixed(1).replace('.', ',')}%`),
         el('div', { class:'barra' }, el('i', { class:l.color, style:`width:${Math.min(100, l.porcentaje * 100)}%` })),
         el('div', { class:'mut', style:'margin-top:6px' }, parseFloat(l.restante) >= 0 ? `Te quedan ${pesos(l.restante)} hasta el tope.` : `Superaste el tope por ${pesos(-parseFloat(l.restante))}.`));
-    } else nodos.push(el('div', { class:'big' }, `${pesos(l.total_12m)} en los últimos 12 meses`));
+    } else nodos.push(el('div', { class:'big' }, `${pesos(l.total_12m)} facturados en el período`));
     for (const a of l.avisos) nodos.push(el('div', { class:'aviso ' + a.nivel }, '⚠ ' + a.texto));
     nodos.push(el('div', { class:'mut', style:'margin-top:12px' }, 'Mes a mes: % del tope anual dividido en 12'),
-      el('div', { class:'meses' }, ...l.meses.map(m => el('div', { class:'mes ' + m.color }, m.etiqueta, el('b', {}, pesos(m.total)), m.porcentaje === null ? '—' : Math.round(m.porcentaje * 100) + '%'))),
+      el('div', { class:'meses' }, ...l.meses.map(m => el('div', { class:'mes ' + m.color, style:m.futuro ? 'opacity:.45' : '' }, m.etiqueta, el('b', {}, pesos(m.total)), m.porcentaje === null ? '—' : Math.round(m.porcentaje * 100) + '%'))),
       el('div', { class:'mut', style:'margin-top:10px' }, `Verde: menos del ${Math.round(l.umbrales.verde_hasta * 100)}% · Amarillo: hasta ${Math.round(l.umbrales.amarillo_hasta * 100)}% · Rojo: ${Math.round(l.umbrales.amarillo_hasta * 100)}% o más.`));
+    nodos.push(ajustesNodos(l));
     const ent = {}; const form = el('div', { style:'margin-top:14px' });
     const vig = el('input', { type:'date', value:l.vigente_desde });
     form.append(el('strong', {}, 'Topes anuales (servicios)'),

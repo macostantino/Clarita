@@ -27,9 +27,9 @@ Corre solo en tu computadora (`127.0.0.1`), no se ve desde la red. Para probar s
 
 ## Límites del Monotributo
 
-La pestaña **Límites** muestra cuánto facturaste en los últimos 12 meses contra el tope anual de tu categoría (la elegís en «Mi ficha»), con barra de avance y una grilla mes a mes en verde, amarillo y rojo con su porcentaje. Avisa cuando te acercás (70 % amarillo, 90 % rojo), cuando superás tu categoría y cuando estás cerca del tope máximo de servicios. Además, al pedir una factura te dice cómo te deja respecto del tope.
+La pestaña **Límites** muestra cuánto facturaste en el período que ARCA usa para la próxima recategorización (enero a diciembre, o julio a junio) contra el tope anual de tu categoría (la elegís en «Mi ficha»), con barra de avance y una grilla mes a mes en verde, amarillo y rojo con su porcentaje. Avisa cuando te acercás (70 % amarillo, 90 % rojo), cuando superás tu categoría y cuando estás cerca del tope máximo de servicios. Además, al pedir una factura te dice cómo te deja respecto del tope.
 
-**Importante:** los topes que trae cargados salen de sitios secundarios, no de ARCA. Confirmalos en arca.gob.ar y corregilos desde la misma pestaña (ARCA los actualiza dos veces por año). Solo cubre el tope anual de facturación; no controla los otros límites del régimen y todavía no resta notas de crédito.
+**Importante:** los topes que trae cargados salen de sitios secundarios, no de ARCA. Confirmalos en arca.gob.ar y corregilos desde la misma pestaña (ARCA los actualiza dos veces por año). Cuenta las facturas de producción de Clarita más los ajustes que cargues a mano en la misma pestaña (lo facturado antes de usar Clarita y las notas de crédito, en negativo). Solo cubre el tope anual de facturación; no controla los otros límites del régimen.
 
 ## Botón de pánico
 

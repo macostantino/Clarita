@@ -4,9 +4,11 @@ OJO: los topes de abajo salen de sitios secundarios, NO de ARCA (desde donde se 
 pudo leer el sitio oficial). Son editables desde la página («Límites») y hay que confirmarlos en ARCA.
 ARCA los actualiza dos veces por año.
 
-Qué mide: tus facturas de los últimos 12 meses (los 11 meses anteriores más el actual) contra el tope
-anual de tu categoría. No cubre los otros límites del régimen (alquileres, energía, precio unitario).
-Las notas de crédito todavía no se restan porque Clarita no las emite.
+Qué mide: tu facturación del período que ARCA usa para la PRÓXIMA recategorización (la misma ventana que
+muestra en su pantalla de Monotributo): de enero a diciembre si estamos entre julio y diciembre (recategoriza
+enero), de julio a junio si estamos entre enero y junio (recategoriza julio). Cuenta las facturas de producción
+de Clarita más los ajustes que cargues a mano (lo facturado fuera de Clarita y las notas de crédito, que van
+en negativo). No cubre los otros límites del régimen (alquileres, energía, precio unitario).
 """
 from __future__ import annotations
 
@@ -63,18 +65,26 @@ def guardar_escala(db, vigente_desde: str, topes: dict) -> None:
     db.sistema_set(CLAVE, json.dumps({"vigente_desde": vigente_desde, "topes": limpios}))
 
 
-def _meses(hoy: date, n: int = 12) -> list[tuple[int, int]]:
-    out, a, m = [], hoy.year, hoy.month
-    for _ in range(n):
+def ventana(hoy: date) -> tuple[date, date, str]:
+    """Período que cuenta ARCA para la próxima recategorización: (desde, hasta, nombre de esa recategorización)."""
+    if hoy.month >= 7:
+        return date(hoy.year, 1, 1), date(hoy.year, 12, 31), f"enero {hoy.year + 1}"
+    return date(hoy.year - 1, 7, 1), date(hoy.year, 6, 30), f"julio {hoy.year}"
+
+
+def _meses(hoy: date) -> list[tuple[int, int]]:
+    d, h, _ = ventana(hoy)
+    out, a, m = [], d.year, d.month
+    while (a, m) <= (h.year, h.month):
         out.append((a, m))
-        m -= 1
-        if m == 0:
-            a, m = a - 1, 12
-    return out[::-1]
+        m += 1
+        if m == 13:
+            a, m = a + 1, 1
+    return out
 
 
 def situacion(escala: dict, categoria: str, facturas, hoy: date) -> dict:
-    """`facturas`: iterable de (fecha ISO, importe) ya filtradas por ambiente y por los últimos 12 meses."""
+    """`facturas`: iterable de (fecha ISO, importe); lo que caiga fuera del período de ARCA se ignora."""
     topes = {c: Decimal(v) for c, v in escala["topes"].items()}
     meses = _meses(hoy)
     totales = {mes: Decimal("0") for mes in meses}
@@ -85,7 +95,11 @@ def situacion(escala: dict, categoria: str, facturas, hoy: date) -> dict:
     total = sum(totales.values(), Decimal("0")).quantize(Decimal("0.01"))
     tope = topes.get(categoria)
     letras = sorted(topes)
+    desde, hasta, recat = ventana(hoy)
     r: dict = {
+        "periodo_desde": desde.isoformat(),
+        "periodo_hasta": hasta.isoformat(),
+        "recategorizacion": recat,
         "categoria": categoria or "",
         "tope": str(tope) if tope else None,
         "vigente_desde": escala["vigente_desde"],
@@ -98,8 +112,9 @@ def situacion(escala: dict, categoria: str, facturas, hoy: date) -> dict:
             "mes": f"{a}-{m:02d}",
             "etiqueta": f"{MESES_ES[m - 1]} {str(a)[2:]}",
             "total": str(totales[(a, m)].quantize(Decimal("0.01"))),
-            "porcentaje": round(float(totales[(a, m)] / pace), 4) if pace else None,
-            "color": color(float(totales[(a, m)] / pace)) if pace else "gris",
+            "futuro": (a, m) > (hoy.year, hoy.month),
+            "porcentaje": round(float(totales[(a, m)] / pace), 4) if pace and (a, m) <= (hoy.year, hoy.month) else None,
+            "color": color(float(totales[(a, m)] / pace)) if pace and (a, m) <= (hoy.year, hoy.month) else "gris",
         }
         for a, m in meses
     ]
@@ -120,7 +135,7 @@ def situacion(escala: dict, categoria: str, facturas, hoy: date) -> dict:
     elif total > tope:
         r["avisos"].append({"nivel": "rojo", "texto": (
             f"Superaste el tope de tu categoría {categoria}. Te corresponde recategorizarte a la {sugerida} "
-            "en la próxima recategorización (enero o julio) o antes si ARCA lo exige.")})
+            f"en la recategorización de {recat}.")})
     elif p >= AMARILLO_HASTA:
         r["avisos"].append({"nivel": "rojo", "texto": f"Estás al {p:.0%} del tope de tu categoría {categoria}: te quedan ${tope - total:,.2f}."})
     elif p >= VERDE_HASTA:
