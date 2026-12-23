@@ -1353,3 +1353,20 @@ def test_pagina_pv_limpia_el_formulario_y_permite_editar():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     assert "limpiarPV()" in html and "Ya podés cargar otro" in html          # tras guardar queda listo para el siguiente
     assert "editarPV(p)" in html and "ya está cargado" in html                # editar uno existente, con confirmación al pisar
+
+
+def test_con_google_authenticator_se_pueden_sumar_dispositivos_sin_clave_de_alta(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    a = post("/api/auth/totp/alta", {"clave": "k" * 20}).get_json()
+    assert post("/api/auth/totp/confirmar", {"desafio": a["desafio"], "codigo": totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp()))}).status_code == 200
+    assert f.db.credenciales() == []                       # solo hay Google Authenticator, ninguna passkey
+    # con la sesión abierta: no pide la clave de alta (antes decía "La clave de alta no es correcta")
+    r = post("/api/auth/registro/opciones", {"clave": ""})
+    assert r.status_code == 200 and r.get_json()["desafio"]
+    # sin sesión, ni la clave de alta alcanza para sumar otro dispositivo
+    c.delete_cookie("clarita_sesion", domain="clarita.test")
+    r = post("/api/auth/registro/opciones", {"clave": "k" * 20})
+    assert r.status_code == 403 and "iniciado sesión" in r.get_json()["error"]

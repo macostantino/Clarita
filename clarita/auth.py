@@ -177,8 +177,7 @@ class Acceso:
     # ---------- registro de un dispositivo ----------
     def opciones_registro(self, token: str | None, clave: str, origen: str) -> dict:
         self._controlar(origen)
-        hay = bool(self.db.credenciales())
-        if hay:
+        if self._hay_algun_metodo():   # con passkeys O con Google Authenticator ya activo: hace falta tener sesión
             if not self.sesion_valida(token):
                 raise self._fallo(origen, "Para agregar otro dispositivo tenés que haber iniciado sesión.")
         else:
