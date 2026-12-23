@@ -2075,3 +2075,57 @@ def test_pagina_ofrece_generar_el_codigo_y_lista_los_cortes_sin_clarita():
         assert pieza in html, pieza
     em = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "emergencia.html").read_text(encoding="utf-8")
     assert "/api/emergencia/activar" in em and 'name="clarita-emergencia"' in em and "autocomplete=\"off\"" in em
+
+
+# --- clientes desde el PDF de una factura ---
+def _factura_pdf(cuit_emisor, cuit_cliente="27111222334", iva="Responsable Monotributo"):
+    """Un PDF inventado con la misma disposición que «Comprobantes en línea»."""
+    from io import BytesIO
+
+    from reportlab.pdfgen import canvas
+
+    b = BytesIO()
+    c = canvas.Canvas(b, pagesize=(595, 842))
+    c.setFont("Helvetica", 8)
+    for x, y, t in [
+        (360, 760, f"CUIT: {cuit_emisor}"),
+        (20, 640, f"CUIT: {cuit_cliente}"), (230, 640, "Apellido y Nombre / Razón Social: PEREZ ANA"),
+        (20, 620, f"Condición frente al IVA: {iva}"), (320, 620, "Domicilio: Calle Falsa 123 - Roca, Río Negro"),
+        (20, 600, "Condición de venta: Contado"),
+    ]:
+        c.drawString(x, y, t)
+    c.save()
+    return b.getvalue()
+
+
+def test_leer_cliente_de_pdf():
+    from clarita import leer_factura
+
+    d = leer_factura.datos_cliente(_factura_pdf(20111111112), 20111111112)
+    assert d == {"nombre": "PEREZ ANA", "tipo": "cuit", "numero": "27111222334", "iva": "monotributo",
+                 "domicilio": "Calle Falsa 123 - Roca, Río Negro"}
+    assert leer_factura.datos_cliente(_factura_pdf(20111111112, iva="Algo Raro"), 20111111112)["iva"] == ""
+    with pytest.raises(ValueError, match="no la emitiste"):
+        leer_factura.datos_cliente(_factura_pdf(30999999995), 20111111112)
+    with pytest.raises(ValueError, match="No pude leer"):
+        leer_factura.datos_cliente(b"esto no es un pdf", 20111111112)
+
+
+def test_web_leer_pdf_propone_sin_guardar(web):
+    import base64
+
+    c, post, f, cfg = web
+    antes = len(f.db.clientes())
+    cuit = next(f"2711122233{d}" for d in range(10) if tablas.validar_cuit(f"2711122233{d}"))
+    pdf_b64 = base64.b64encode(_factura_pdf(cfg.emisor.cuit, cuit)).decode()
+    r = post("/api/clientes/leer-pdf", {"pdf": pdf_b64})
+    assert r.status_code == 200, r.json
+    assert r.json["numero"] == cuit and r.json["id"] is None
+    assert len(f.db.clientes()) == antes
+    assert post("/api/clientes/leer-pdf", {"pdf": "%%%"}).status_code == 400
+
+
+def test_web_icono_para_el_iphone(web):
+    c = web[0]
+    r = c.get("/apple-touch-icon.png", base_url="http://127.0.0.1:8765")
+    assert r.status_code == 200 and r.data.startswith(b"\x89PNG")
