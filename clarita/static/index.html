@@ -47,6 +47,7 @@
   .mes b { display:block; font-size:16px; } .aviso { border-radius:10px; padding:10px 12px; margin:8px 0; font-weight:600; }
   .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
   .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
+.secreto { -webkit-text-security: disc; text-security: disc; }
 </style>
 </head>
 <body>
@@ -59,9 +60,12 @@
     <p class="mut" id="login-txt"></p>
     <div id="login-alta" class="hide">
       <label>Clave de alta (la que pusiste en el servidor)</label>
-      <input id="login-clave" type="password" autocomplete="off">
+      <!-- Texto enmascarado por CSS y no type="password": así iOS no ofrece el llavero de contraseñas ni "contraseña segura"
+           y no se superpone al cuadro de Face ID. -->
+      <input id="login-clave" type="text" name="clarita-alta" class="secreto" autocomplete="off" autocapitalize="none"
+             autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done" data-lpignore="true" data-1p-ignore="true" data-form-type="other">
       <label>Nombre de este dispositivo</label>
-      <input id="login-nombre" placeholder="ej: iPhone de Marco">
+      <input id="login-nombre" name="clarita-dispositivo" placeholder="ej: iPhone de Marco" autocomplete="off" autocapitalize="words" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
     </div>
     <p class="row"><button class="main" id="login-entrar">Entrar con Face ID / huella</button>
       <button id="login-registrar" class="hide">Registrar este dispositivo</button></p>

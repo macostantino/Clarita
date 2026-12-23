@@ -1172,3 +1172,15 @@ def test_entrada_de_vercel_tiene_app_a_la_vista_y_delega(monkeypatch):
     m = cargar()
     r = m.app.test_client().get("/hola")  # los pedidos llegan a la app real, con su ruta intacta
     assert r.status_code == 200 and r.text == "desde la app real"
+
+
+def test_login_no_pide_llavero_de_contrasenas():
+    """La clave de alta no puede ser type=password: iOS ofrece su llavero y tapa el cuadro de Face ID."""
+    import re
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parent.parent / "clarita" / "static" / "index.html").read_text()
+    campo = re.search(r'<input id="login-clave"[^>]*>', html, re.S).group(0)
+    assert 'type="password"' not in campo and 'type="text"' in campo
+    assert 'autocomplete="off"' in campo and "secreto" in campo
+    assert "-webkit-text-security: disc" in html
