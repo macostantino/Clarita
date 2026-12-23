@@ -64,3 +64,14 @@ def test_resumen_y_pedidos(pg):
     assert pg.pasar_estado(pid, "pendiente", "confirmado") is True
     assert pg.pasar_estado(pid, "pendiente", "confirmado") is False  # solo uno gana
     assert pg.emitido_hoy("2026-12-21", "homologacion")[0] == 2  # 1 factura + 1 pedido confirmado
+
+
+def test_cuenta_de_intentos_fallidos(pg):
+    """El ingreso depende de estas consultas: un «%» literal rompía psycopg y nadie podía entrar."""
+    pg.con.execute("TRUNCATE intentos_auth")
+    for origen, ok in (("1.2.3.4", False), ("1.2.3.4", True), ("emerg:1.2.3.4", False)):
+        pg.registrar_intento(origen, ok, "2026-12-23T10:00:00")
+    assert pg.fallos_recientes("2026-01-01") == 1
+    assert pg.fallos_recientes("2026-01-01", "1.2.3.4") == 1
+    assert pg.fallos_emergencia("2026-01-01") == 1
+    assert pg.fallos_emergencia("2026-01-01", "emerg:1.2.3.4") == 1
