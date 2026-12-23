@@ -841,14 +841,14 @@ class DB:
 
     def fallos_recientes(self, desde: str, origen: str | None = None) -> int:
         # los intentos al código de emergencia (origen «emerg:…») se cuentan aparte: alguien que los spamee no debe trabar tu ingreso
-        sql, p = "SELECT COUNT(*) AS n FROM intentos_auth WHERE ok = 0 AND cuando >= ? AND origen NOT LIKE 'emerg:%'", [desde]
+        sql, p = "SELECT COUNT(*) AS n FROM intentos_auth WHERE ok = 0 AND cuando >= ? AND origen NOT LIKE ?", [desde, "emerg:%"]
         if origen:
             sql += " AND origen = ?"
             p.append(origen)
         return self._ejecutar(sql, tuple(p)).fetchone()["n"]
 
     def fallos_emergencia(self, desde: str, origen: str | None = None) -> int:
-        sql, p = "SELECT COUNT(*) AS n FROM intentos_auth WHERE ok = 0 AND cuando >= ? AND origen LIKE 'emerg:%'", [desde]
+        sql, p = "SELECT COUNT(*) AS n FROM intentos_auth WHERE ok = 0 AND cuando >= ? AND origen LIKE ?", [desde, "emerg:%"]
         if origen:
             sql += " AND origen = ?"
             p.append(origen)
