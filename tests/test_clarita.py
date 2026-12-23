@@ -1462,3 +1462,47 @@ def test_pagina_del_login_pide_el_nombre_antes_del_codigo():
     campo, codigo = html.index('id="login-aparato"'), html.index('id="login-cod"')
     assert campo < codigo          # el código se envía solo al llegar a 6 dígitos: el nombre tiene que estar antes
     assert "/api/auth/sesiones/nombre" in html
+
+
+# --- editar clientes ---
+def test_editar_cliente_completo_y_protecciones(web):
+    c, post, f, cfg = web
+    get = lambda: {x["id"]: x for x in c.get("/api/clientes", base_url="http://127.0.0.1:8765").get_json()}  # noqa: E731
+    n = post("/api/clientes", {"nombre": "Pedro Gómez", "tipo": "dni", "numero": "30123456", "iva": "consumidor_final",
+                               "email": "p@x.com", "domicilio": "Calle 1", "apodo": "el flaco"}).get_json()
+    ficha = get()[n["id"]]
+    assert (ficha["tipo"], ficha["numero"], ficha["iva_clave"], ficha["domicilio"]) == ("dni", "30123456", "consumidor_final", "Calle 1")   # lo que necesita el formulario
+    # cambia todo: nombre, documento (a CUIT), IVA, mail, domicilio y apodo
+    r = post("/api/clientes/editar", {"id": n["id"], "nombre": "  Gómez   y Cía SA ", "tipo": "cuit", "numero": "30-50001091-2", "iva": "ri",
+                                      "email": "nuevo@x.com", "domicilio": "Calle 2", "apodo": "la cía"})
+    assert r.status_code == 200, r.get_json()
+    g = get()[n["id"]]
+    assert (g["nombre"], g["tipo"], g["numero"], g["iva_clave"], g["email"], g["domicilio"], g["apodo"]) == ("Gómez y Cía SA", "cuit", "30500010912", "ri", "nuevo@x.com", "Calle 2", "la cía")
+    # vaciar mail, domicilio y apodo los borra
+    post("/api/clientes/editar", {"id": n["id"], "nombre": "Gómez y Cía SA", "tipo": "cuit", "numero": "30500010912", "iva": "ri", "email": "", "domicilio": "", "apodo": ""})
+    g = get()[n["id"]]
+    assert (g["email"], g["domicilio"], g["apodo"]) == ("", "", "")
+    # validaciones: documento inválido, nombre vacío, cliente inexistente, apodo de otro
+    base = {"id": n["id"], "nombre": "X", "tipo": "cuit", "numero": "30500010912", "iva": "ri"}
+    assert post("/api/clientes/editar", {**base, "numero": "30500010913"}).status_code == 400      # CUIT con dígito verificador malo
+    assert post("/api/clientes/editar", {**base, "nombre": "  "}).status_code == 400
+    assert post("/api/clientes/editar", {**base, "id": 99999}).status_code == 400
+    otro = post("/api/clientes", {"nombre": "Ana López", "tipo": "dni", "numero": "28111222", "iva": "consumidor_final", "apodo": "anita"}).get_json()
+    assert post("/api/clientes/editar", {**base, "apodo": "Anita"}).status_code == 400              # ya lo usa Ana
+    assert post("/api/clientes/editar", {**base, "id": otro["id"], "nombre": "Ana López", "tipo": "dni", "numero": "28111222", "iva": "consumidor_final", "apodo": "anita"}).status_code == 200   # el suyo propio no cuenta
+    # con un pedido sin confirmar no se tocan los datos fiscales (la factura saldría distinta a la del mail)...
+    d = post("/api/decir", {"frase": "facturale 5.000 a ana"}).get_json()
+    r = post("/api/clientes/editar", {"id": otro["id"], "nombre": "Ana López", "tipo": "dni", "numero": "28111999", "iva": "consumidor_final"})
+    assert r.status_code == 400 and "pedido de factura sin confirmar" in r.get_json()["error"]
+    assert get()[otro["id"]]["numero"] == "28111222"
+    # ...pero el mail, el domicilio y el apodo sí se pueden cambiar
+    assert post("/api/clientes/editar", {"id": otro["id"], "nombre": "Ana López", "tipo": "dni", "numero": "28111222", "iva": "consumidor_final", "email": "a@a.com"}).status_code == 200
+    post("/api/cancelar", {"pedido": d["pedido"]})                                                    # al cancelar, vuelve a poder editarse todo
+    assert post("/api/clientes/editar", {"id": otro["id"], "nombre": "Ana López", "tipo": "dni", "numero": "28111999", "iva": "consumidor_final"}).status_code == 200
+    assert get()[otro["id"]]["numero"] == "28111999"
+
+
+def test_pagina_clientes_tiene_el_boton_editar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "editarCliente(c)" in html and "/api/clientes/editar" in html and 'id="c-cancelar"' in html
+    assert "Las facturas ya emitidas no cambian" in html

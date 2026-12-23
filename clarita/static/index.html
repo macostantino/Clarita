@@ -145,7 +145,7 @@
   <section id="t-clientes" class="card hide">
     <div id="c-lista"></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
-    <strong>Agregar cliente</strong>
+    <strong id="c-titulo">Nuevo cliente</strong>
     <label>Nombre o razón social</label><input id="c-nombre">
     <label>Apodo (opcional)</label><input id="c-apodo" placeholder="ej: el flaco — para decir «facturale 50.000 al flaco»" autocomplete="off">
     <div class="grid">
@@ -156,7 +156,7 @@
     <label>Condición frente al IVA</label><select id="c-iva"></select>
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
-    <p><button class="main" id="c-guardar">Guardar cliente</button> <span id="c-msg" class="mut"></span></p>
+    <p><button class="main" id="c-guardar">Guardar cliente</button> <button id="c-cancelar" type="button" class="hide">Cancelar</button> <span id="c-msg" class="mut"></span></p>
   </section>
   <section id="t-agenda" class="card hide"></section>
 
@@ -313,17 +313,28 @@ async function cargarFacturas() {
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+let CLIENTE_EDITANDO = null;
+function salirDeEdicionCliente() {
+  CLIENTE_EDITANDO = null;
+  for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+  $('c-tipo').value = 'dni';
+  $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Nuevo cliente';
+}
+function editarCliente(c) {
+  CLIENTE_EDITANDO = c.id;
+  $('c-nombre').value = c.nombre; $('c-apodo').value = c.apodo || ''; $('c-tipo').value = c.tipo; $('c-nro').value = c.numero;
+  $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || '';
+  $('c-guardar').textContent = 'Guardar cambios'; $('c-cancelar').classList.remove('hide'); $('c-titulo').textContent = `Editando a ${c.nombre} (#${c.id})`;
+  $('c-msg').className = 'mut'; $('c-msg').textContent = 'Las facturas ya emitidas no cambian: guardan los datos que tenían.';
+  $('c-nombre').scrollIntoView({ behavior:'smooth', block:'center' });
+}
 async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
       el('div', {}, el('div', {}, c.nombre, c.apodo ? el('span', { class:'mut' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
       el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut' }, '#' + c.id),
-        el('button', { type:'button', onclick:async () => {
-          const nuevo = prompt(`Apodo para ${c.nombre}\n(así lo nombrás al pedir una factura; vacío lo quita)`, c.apodo || '');
-          if (nuevo === null) return;
-          try { await api('/api/clientes/apodo', { id:c.id, apodo:nuevo }); cargarClientes(); } catch (e) { alert(e.message); }
-        } }, c.apodo ? 'Cambiar apodo' : 'Apodo')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
+        el('button', { type:'button', onclick:() => editarCliente(c) }, 'Editar')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
@@ -506,12 +517,15 @@ $('fi-guardar').onclick = async () => {
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
 
+$('c-cancelar').onclick = () => { salirDeEdicionCliente(); $('c-msg').textContent = ''; };
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
+  const cuerpo = { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value };
   try {
-    const d = await api('/api/clientes', { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
-    m.className = 'good'; m.textContent = `Guardado: ${d.nombre}`;
-    for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+    const editando = CLIENTE_EDITANDO;
+    const d = await api(editando ? '/api/clientes/editar' : '/api/clientes', editando ? { id:editando, ...cuerpo } : cuerpo);
+    salirDeEdicionCliente();
+    m.className = 'good'; m.textContent = editando ? `Cambios guardados: ${d.nombre}` : `Guardado: ${d.nombre}`;
     cargarClientes();
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
