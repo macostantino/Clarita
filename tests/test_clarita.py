@@ -1506,3 +1506,41 @@ def test_pagina_clientes_tiene_el_boton_editar():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     assert "editarCliente(c)" in html and "/api/clientes/editar" in html and 'id="c-cancelar"' in html
     assert "Las facturas ya emitidas no cambian" in html
+
+
+def test_ficha_no_lista_la_tabla_de_categorias_y_muestra_la_info_de_la_elegida():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Límites vigentes del Monotributo" not in html and "(la tuya)" not in html     # ya no se lista la tabla entera
+    assert "infoCategoria" in html and "sel.onchange = infoCategoria" in html             # la info sale del desplegable
+    assert html.index('id="fi-cat"') < html.index('id="fi-lim"') < html.index('id="fi-iibb"')   # pegada al desplegable
+
+
+def test_boton_de_panico_esta_dentro_de_mi_ficha():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    ficha = html[html.index('<section id="t-ficha"'):]
+    ficha = ficha[: ficha.index("</section>")]
+    assert 'id="panico"' in ficha and html.count('id="panico"') == 1           # único, y adentro de la pestaña Mi ficha
+    assert "Zona de emergencia" in ficha
+
+
+def test_el_javascript_de_la_pagina_no_tiene_errores_de_sintaxis(tmp_path):
+    """Un paréntesis de más o de menos rompe TODA la página (el formulario se envía como un form común). Se revisa con node."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("node no está instalado")
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    js = re.search(r"<script>(.*)</script>", html, re.S).group(1)
+    f = tmp_path / "app.js"
+    f.write_text(js, encoding="utf-8")
+    r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_pantalla_de_ingreso_no_deja_tarjetas_vacias():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    ingreso = html[html.index("function pantallaIngreso"):]
+    ingreso = ingreso[: ingreso.index("function ", 20)]
+    assert "querySelector('header').classList.add('hide')" in ingreso and 'section[id^=\\"t-\\"]' in ingreso or "section[id^=" in ingreso
+    assert ".badge:empty { display:none; }" in html
