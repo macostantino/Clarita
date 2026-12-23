@@ -23,7 +23,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
-from clarita import agenda, avisos, emergencia, ficha, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita import agenda, avisos, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -230,6 +230,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "hoy": reloj.hoy().isoformat(),
             "bloqueado": db.bloqueado(),
             "kms": kms is not None,
+            "ia": ia.disponible(),
         }
 
     if nube:
@@ -410,15 +411,30 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         except Exception as exc:
             return jsonify(error=f"El bloqueo local se hizo, pero algo falló después: {type(exc).__name__}: {exc}"), 500
 
+    def _entender(frase, historial):
+        """Interpreta la frase con IA si hay clave; si no hay o falla, con reglas (y se avisa). Devuelve (orden, vía, aviso)."""
+        aviso = ""
+        if ia.disponible():
+            try:
+                return ia.interpretar(frase, reloj.hoy(), historial), "ia", ""
+            except ValueError:
+                raise
+            except Exception as exc:
+                db.auditar("ia_error", f"{type(exc).__name__}: {str(exc)[:200]}")
+                aviso = "No pude usar la IA en este momento; entendí tu pedido con reglas simples. Revisalo bien."
+        return interpretar(frase), "reglas", aviso
+
     @app.post("/api/decir")
     @api
     def decir():
         d = request.json or {}
         frase = str(d.get("frase", ""))
         frase_limpia, pv_frase = ficha.detectar_servicio(db, cfg, frase)
-        a = interpretar(frase_limpia)
+        a, via, aviso_ia = _entender(frase_limpia, ia.limpiar_historial(d.get("historial")))
+        if isinstance(a, ia.Pregunta):    # la IA necesita que aclares algo: se le contesta y sigue la charla
+            return {"tipo": "pregunta", "texto": a.texto, "interprete": via}
         if a.tipo == "resumen":
-            return {"tipo": "resumen", **_resumen_json(db, cfg, a.desde, a.hasta, a.cliente)}
+            return {"tipo": "resumen", "interprete": via, "aviso_ia": aviso_ia, **_resumen_json(db, cfg, a.desde, a.hasta, a.cliente)}
         cliente = db.buscar_cliente(a.cliente)  # ambiguo o inexistente: avisa antes de pedir nada
         sel = d.get("punto_venta")
         if sel and pv_frase and int(sel) != pv_frase:
@@ -429,7 +445,9 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             origen = "elegido"
         elif pv_frase:
             origen = "frase"
-        return armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen)
+        r = armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen)
+        r["interprete"], r["aviso_ia"] = via, aviso_ia
+        return r
 
     def _porque(origen, cliente, pv):
         """Por qué se eligió ese punto de venta, dicho para quien está por confirmar la factura."""
