@@ -2,64 +2,188 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F3F1EA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1311" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230E6B63'/%3E%3Cstop offset='1' stop-color='%23FF7A59'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='url(%23g)'/%3E%3Cpath d='M46 20a17 17 0 1 0 0 24' fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
 <meta name="token" content="__TOKEN__">
 <title>Clarita</title>
 <style>
-  :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b18; --mut:#6b675e; --line:#e4e1d8; --acc:#1f5fbf; --ok:#1b7a43; --warn:#b5530a; --bad:#b3261e; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#151513; --card:#1f1f1c; --ink:#efede6; --mut:#a09b8f; --line:#33322d; --acc:#6ea0ff; --ok:#56c283; --warn:#f0a35a; --bad:#ff8a80; } }
-  * { box-sizing: border-box; }
+  :root {
+    color-scheme: light dark;
+    --bg:#F3F1EA; --bg2:#EAE7DC; --card:#FFFFFF; --ink:#16201C; --mut:#69706A; --line:#E2DFD3; --line2:#EEECE3;
+    --acc:#0E6B63; --pop:#FF7A59; --ok:#1F9254; --warn:#D9822B; --bad:#D8453F;
+    --btn:#16201C; --btn-t:#FFFFFF;
+    --sombra:0 1px 2px rgba(22,32,28,.05), 0 14px 30px -16px rgba(22,32,28,.22);
+    --radio:20px;
+  }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg:#0F1311; --bg2:#171C19; --card:#181E1B; --ink:#EDF1EC; --mut:#98A39B; --line:#28312C; --line2:#212925;
+    --acc:#4FD1C0; --pop:#FF8F70; --ok:#4FCB86; --warn:#F2A65A; --bad:#FF7F78;
+    --btn:#EDF1EC; --btn-t:#0F1311;
+    --sombra:0 1px 2px rgba(0,0,0,.35), 0 16px 34px -18px rgba(0,0,0,.7);
+  } }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { overflow-x: hidden; }
-  body { margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
-  main { max-width:720px; margin:0 auto; padding:16px 14px 60px; }
-  header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:6px 0 14px; }
-  h1 { font-size:22px; margin:0; letter-spacing:-.01em; }
-  .badge { font-size:12px; font-weight:700; padding:4px 10px; border-radius:99px; border:1px solid currentColor; }
+  ::selection { background: color-mix(in srgb, var(--pop) 38%, transparent); }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); -webkit-font-smoothing:antialiased;
+    background:
+      radial-gradient(760px 380px at 92% -8%, color-mix(in srgb, var(--pop) 15%, transparent), transparent 62%),
+      radial-gradient(680px 360px at -12% 2%, color-mix(in srgb, var(--acc) 13%, transparent), transparent 58%),
+      var(--bg);
+    background-attachment: fixed; }
+  main { max-width:720px; margin:0 auto; padding:18px 16px calc(120px + env(safe-area-inset-bottom)); }
+  .redondo, h1, .big, .num, .mes b, .avatar, .codigo { font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+  /* --- cabecera --- */
+  header { display:flex; align-items:center; gap:10px; margin:4px 0 18px; }
+  h1 { display:flex; align-items:center; gap:10px; font-size:23px; font-weight:800; margin:0; letter-spacing:-.03em; margin-right:auto; }
+  .logo { width:36px; height:36px; border-radius:12px; display:inline-grid; place-items:center; color:#fff; flex:none;
+    background:linear-gradient(135deg, var(--acc), color-mix(in srgb, var(--acc) 55%, var(--pop)) 55%, var(--pop));
+    box-shadow:0 6px 14px -6px color-mix(in srgb, var(--pop) 70%, transparent), inset 0 1px 0 rgba(255,255,255,.35); transform:rotate(-4deg); transition:transform .3s cubic-bezier(.3,1.6,.5,1); }
+  h1:hover .logo { transform:rotate(6deg) scale(1.06); }
+  .logo svg { width:20px; height:20px; stroke:#fff; stroke-width:2.6; fill:none; stroke-linecap:round; }
+  .badge { display:inline-flex; align-items:center; gap:7px; font-size:11.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:6px 11px; border-radius:99px;
+    background:color-mix(in srgb, currentColor 11%, transparent); }
+  .badge::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; animation:latido 2.2s ease-in-out infinite; }
+  .badge:empty { display:none; }
   .badge.homo { color:var(--warn); } .badge.prod { color:var(--bad); }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  @keyframes latido { 0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); } 50% { box-shadow:0 0 0 5px transparent; } }
+  #salir { padding:7px 13px; font-size:13px; border-radius:99px; }
+
+  /* --- tarjetas --- */
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radio); padding:18px; margin-bottom:14px; box-shadow:var(--sombra); }
+  section.card { scroll-margin-top:16px; }
+  section.card:not(.hide) { animation:subir .38s cubic-bezier(.2,.8,.2,1); }
+  @keyframes subir { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  .composer { border:1.5px solid transparent;
+    background:linear-gradient(var(--card), var(--card)) padding-box, linear-gradient(135deg, var(--acc), var(--pop)) border-box; }
+  .composer input#frase { font-size:16px; padding:15px 16px; border-radius:15px; }
+  .composer .row { align-items:stretch; }
+  .composer button.main { flex:none; width:56px; padding:0; border-radius:15px; font-size:0; display:grid; place-items:center; }
+  .composer button.main::after { content:"→"; font-size:24px; line-height:1; font-weight:700; transition:transform .2s; }
+  .composer button.main:hover::after { transform:translateX(3px); }
   .row { display:flex; gap:8px; }
+  strong { font-weight:700; letter-spacing:-.01em; }
+
+  /* --- formularios --- */
   input, select, button, textarea { font:inherit; color:inherit; }
-  input, select { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
-  button { padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); cursor:pointer; }
-  button.main { background:var(--acc); color:#fff; border-color:var(--acc); font-weight:600; }
-  button.ok { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
-  button:disabled { opacity:.5; cursor:default; }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
-  .chip { font-size:13px; padding:5px 10px; border-radius:99px; color:var(--mut); }
+  input, select { width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:13px; background:color-mix(in srgb, var(--bg) 62%, var(--card));
+    transition:border-color .15s, box-shadow .15s, background .15s; }
+  select { appearance:none; -webkit-appearance:none; padding-right:38px;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238a948d' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 13px center; }
+  input::placeholder { color:color-mix(in srgb, var(--mut) 70%, transparent); }
+  input:focus, select:focus { outline:none; border-color:var(--acc); background:var(--card); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 17%, transparent); }
+  input[type=checkbox] { accent-color:var(--acc); }
+  label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+
+  /* --- botones --- */
+  button { padding:11px 17px; border-radius:13px; border:1px solid var(--line); background:var(--card); font-weight:600; font-size:15px; cursor:pointer;
+    transition:transform .12s, box-shadow .2s, border-color .2s, background .2s, opacity .2s; }
+  @media (hover:hover) { button:hover { transform:translateY(-1px); border-color:color-mix(in srgb, var(--ink) 28%, var(--line)); box-shadow:0 8px 16px -10px rgba(22,32,28,.45); } }
+  button:active { transform:scale(.97); box-shadow:none; }
+  button:focus-visible, a:focus-visible, .tabs button:focus-visible { outline:3px solid color-mix(in srgb, var(--acc) 45%, transparent); outline-offset:2px; }
+  button.main { background:linear-gradient(180deg, color-mix(in srgb, var(--btn) 86%, #fff), var(--btn)); color:var(--btn-t); border-color:var(--btn);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.18), 0 8px 16px -10px rgba(22,32,28,.6); }
+  button.ok { background:linear-gradient(180deg, #2BB36A, var(--ok)); color:#fff; border-color:var(--ok); box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 8px 16px -10px color-mix(in srgb, var(--ok) 80%, transparent); }
+  button:disabled { opacity:.5; cursor:default; transform:none; box-shadow:none; }
+  a.boton { display:inline-block; padding:11px 17px; border-radius:13px; border:1px solid var(--line); background:var(--card); text-decoration:none; color:inherit; font-weight:600; font-size:15px; }
+  a { color:var(--acc); text-underline-offset:3px; }
+  .chips { display:flex; flex-wrap:wrap; gap:7px; margin-top:12px; }
+  .chip { font-size:13px; font-weight:500; padding:7px 13px; border-radius:99px; color:var(--ink); background:var(--card); border:1px solid var(--line); cursor:pointer; transition:transform .15s, border-color .15s, background .15s; }
+  .chip:hover { transform:translateY(-1px) rotate(-1deg); border-color:var(--pop); background:color-mix(in srgb, var(--pop) 8%, var(--card)); }
+
+  /* --- textos --- */
   .mut { color:var(--mut); font-size:14px; }
   .err { color:var(--bad); } .good { color:var(--ok); }
-  .big { font-size:20px; font-weight:700; margin:4px 0 10px; }
-  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin:16px 0 10px; }
-  .tabs button { flex:1 1 auto; min-width:0; padding:10px 8px; font-size:15px; } .tabs button.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
-  .item { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }
+  .big { font-size:22px; font-weight:800; letter-spacing:-.025em; margin:4px 0 10px; line-height:1.2; }
+  .num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:700; letter-spacing:-.01em; }
+  .hide { display:none !important; }
+
+  /* --- menú: dock inferior en el celular, píldora arriba en pantallas grandes --- */
+  .tabs { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom)); z-index:30; width:min(calc(100% - 20px), 480px);
+    display:flex; gap:2px; padding:6px; margin:0; border-radius:26px; border:1px solid var(--line);
+    background:color-mix(in srgb, var(--card) 80%, transparent); backdrop-filter:saturate(1.7) blur(20px); -webkit-backdrop-filter:saturate(1.7) blur(20px);
+    box-shadow:0 22px 44px -18px rgba(22,32,28,.5), 0 2px 8px rgba(22,32,28,.08); }
+  .tabs button { flex:1 1 0; min-width:0; display:flex; flex-direction:column; align-items:center; gap:4px; padding:9px 2px 8px; border:0; background:transparent; box-shadow:none;
+    border-radius:20px; font-size:10.5px; font-weight:600; letter-spacing:.01em; color:var(--mut); position:relative; }
+  .tabs button span { white-space:nowrap; }
+  .tabs button svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; transition:transform .3s cubic-bezier(.3,1.7,.5,1), stroke .2s; }
+  .tabs button.on { color:var(--ink); background:color-mix(in srgb, var(--acc) 12%, transparent); }
+  .tabs button.on svg { stroke:var(--acc); transform:translateY(-1px) scale(1.14); }
+  .tabs button.on::after { content:""; position:absolute; top:5px; right:calc(50% - 20px); width:6px; height:6px; border-radius:50%; background:var(--pop); box-shadow:0 0 0 2px var(--card); }
+  @media (hover:hover) { .tabs button:hover { transform:none; box-shadow:none; border:0; color:var(--ink); background:color-mix(in srgb, var(--ink) 6%, transparent); } .tabs button.on:hover { background:color-mix(in srgb, var(--acc) 14%, transparent); } }
+  @media (min-width:760px) {
+    main { padding-bottom:70px; }
+    .tabs { position:sticky; top:12px; bottom:auto; left:auto; transform:none; width:max-content; max-width:100%; margin:0 auto 16px; padding:5px; border-radius:99px; }
+    .tabs button { flex-direction:row; justify-content:center; gap:8px; padding:10px 16px; border-radius:99px; font-size:14px; }
+    .tabs button svg { width:19px; height:19px; }
+    section.card { scroll-margin-top:84px; }
+    .tabs button.on::after { display:none; }
+  }
+
+  /* --- filas y listas --- */
+  .item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 8px; margin:0 -8px; border-top:1px solid var(--line2); border-radius:14px; transition:background .15s; }
   .item:first-child { border-top:0; }
-  .num { font-variant-numeric:tabular-nums; white-space:nowrap; font-weight:600; }
-  a { color:var(--acc); }
-  label { display:block; font-size:13px; color:var(--mut); margin:10px 0 4px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  .hide { display:none; }
-  .verde { background:rgba(27,122,67,.16); } .amarillo { background:rgba(224,160,0,.22); } .rojo { background:rgba(179,38,30,.20); } .gris { background:var(--bg); }
-  .barra { height:14px; border-radius:99px; background:var(--bg); border:1px solid var(--line); overflow:hidden; }
-  .barra > i { display:block; height:100%; } .barra .verde { background:var(--ok); } .barra .amarillo { background:#e0a000; } .barra .rojo { background:var(--bad); }
-  .meses { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:10px; }
+  @media (hover:hover) { .item:hover { background:color-mix(in srgb, var(--bg) 55%, transparent); } }
+  .item > .row { flex:none; align-items:center; }
+  @media (max-width:559px) { .idc { display:none; } }
+  .item button { padding:7px 13px; font-size:13.5px; border-radius:11px; }
+  .quien { display:flex; align-items:center; gap:12px; min-width:0; }
+  .avatar { width:42px; height:42px; flex:none; border-radius:15px; display:grid; place-items:center; font-size:15px; font-weight:800; color:#fff; letter-spacing:.02em;
+    background:linear-gradient(160deg, rgba(255,255,255,.32), transparent 58%), var(--tono, var(--acc)); box-shadow:0 6px 12px -8px var(--tono, var(--acc)); }
+  .ico { width:42px; height:42px; flex:none; border-radius:15px; display:grid; place-items:center; color:var(--acc); background:color-mix(in srgb, var(--acc) 12%, transparent); }
+  .ico svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .item .mut a { font-weight:600; }
+
+  /* --- límites, avisos y semáforo --- */
+  .verde { background:color-mix(in srgb, var(--ok) 14%, var(--card)); }
+  .amarillo { background:color-mix(in srgb, #E8A400 19%, var(--card)); }
+  .rojo { background:color-mix(in srgb, var(--bad) 16%, var(--card)); }
+  .gris { background:color-mix(in srgb, var(--mut) 8%, var(--card)); }
+  .aviso { border-radius:15px; padding:12px 15px; margin:10px 0; font-weight:600; font-size:14.5px; border:1px solid color-mix(in srgb, currentColor 12%, transparent); }
+  .barra { height:13px; border-radius:99px; background:var(--bg2); overflow:hidden; box-shadow:inset 0 1px 3px rgba(0,0,0,.12); }
+  .barra > i { display:block; height:100%; border-radius:99px; animation:llenar 1s cubic-bezier(.2,.8,.2,1); }
+  .barra .verde { background:linear-gradient(90deg, #3FD28A, var(--ok)); } .barra .amarillo { background:linear-gradient(90deg, #F6C445, #E39A00); } .barra .rojo { background:linear-gradient(90deg, #FF8A5C, var(--bad)); }
+  @keyframes llenar { from { width:0; } }
+  .meses { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:12px; }
   @media (min-width:560px) { .meses { grid-template-columns:repeat(4,1fr); } }
-  .mes { border-radius:10px; padding:8px; border:1px solid var(--line); font-size:13px; }
-  .mes b { display:block; font-size:16px; } .aviso { border-radius:10px; padding:10px 12px; margin:8px 0; font-weight:600; }
-  .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
-  .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
-.secreto { -webkit-text-security: disc; text-security: disc; }
-  .codigo { font-size:26px; letter-spacing:.3em; text-align:center; font-variant-numeric:tabular-nums; }
-  .qr { width:220px; height:220px; background:#fff; padding:8px; border-radius:10px; image-rendering:pixelated; }
-  a.boton { display:inline-block; padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); text-decoration:none; color:inherit; }
+  .mes { border-radius:15px; padding:10px 11px; border:1px solid color-mix(in srgb, var(--ink) 7%, transparent); font-size:12.5px; color:var(--mut); transition:transform .15s; }
+  .mes:hover { transform:translateY(-2px); }
+  .mes b { display:block; font-size:16px; font-weight:800; letter-spacing:-.02em; color:var(--ink); margin:2px 0; }
+  .catinfo { margin-top:12px; padding:14px 16px; border-radius:16px; background:color-mix(in srgb, var(--acc) 8%, var(--card)); border:1px solid color-mix(in srgb, var(--acc) 18%, transparent); }
+  .catinfo .big { margin:2px 0 6px; }
+
+  /* --- emergencia --- */
+  .emergencia { margin-top:22px; padding:16px; border-radius:18px; border:1px dashed color-mix(in srgb, var(--bad) 55%, transparent); background:color-mix(in srgb, var(--bad) 6%, transparent); }
+  .panic { width:100%; margin-top:4px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:800; letter-spacing:.01em; box-shadow:0 10px 20px -12px var(--bad); }
+  @media (hover:hover) { .panic:hover { border-color:var(--bad); box-shadow:0 14px 26px -12px var(--bad); } }
+  .banner { background:linear-gradient(135deg, var(--bad), color-mix(in srgb, var(--bad) 70%, #000)); color:#fff; padding:14px 16px; border-radius:16px; margin-bottom:14px; font-weight:600; box-shadow:var(--sombra); }
+
+  /* --- ingreso --- */
+  #login { padding:30px 22px 24px; }
+  #login > .big { text-align:center; font-size:30px; margin-bottom:6px; }
+  #login > .big .logo { display:grid; width:60px; height:60px; margin:0 auto 14px; border-radius:20px; }
+  #login > .big .logo svg { width:32px; height:32px; }
+  #login > #login-txt { text-align:center; margin:0 0 6px; }
+  .secreto { -webkit-text-security: disc; text-security: disc; }
+  .codigo { font-size:28px; font-weight:800; letter-spacing:.32em; text-align:center; font-variant-numeric:tabular-nums; padding-left:calc(14px + .32em); }
+  .qr { width:220px; height:220px; background:#fff; padding:10px; border-radius:20px; image-rendering:pixelated; box-shadow:var(--sombra); border:1px solid var(--line); }
+  hr { border:0; border-top:1px solid var(--line2); }
+  details summary { cursor:pointer; padding:6px 0; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
 </style>
 </head>
 <body>
 <main>
-  <header><h1>Clarita</h1><span id="amb" class="badge"></span>
+  <header><h1><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 7.3A6.6 6.6 0 1 0 17.2 16.7"/><circle cx="18.4" cy="12" r="1.5" fill="#fff" stroke="none"/></svg></span>Clarita</h1><span id="amb" class="badge"></span>
     <button id="salir" class="hide" type="button">Salir</button></header>
 
   <section id="login" class="card hide">
-    <div class="big">Clarita</div>
+    <div class="big"><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 7.3A6.6 6.6 0 1 0 17.2 16.7"/><circle cx="18.4" cy="12" r="1.5" fill="#fff" stroke="none"/></svg></span>Clarita</div>
     <p class="mut" id="login-txt"></p>
 
     <div id="login-codigo" class="hide">
@@ -106,10 +230,10 @@
   <div id="bloqueo" class="banner hide"></div>
   <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
   <div id="agenda-hoy"></div>
-  <div class="card">
+  <div class="card composer">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
-      <button class="main" id="enviar">Enviar</button>
+      <button class="main" id="enviar" aria-label="Enviar" title="Enviar">Enviar</button>
     </form>
     <div class="row" style="margin-top:10px;align-items:center">
       <span class="mut" style="white-space:nowrap">Servicio</span>
@@ -121,12 +245,12 @@
   <div id="res" class="card hide"></div>
 
   <div class="tabs">
-    <button data-t="facturas" class="on">Facturas</button>
-    <button data-t="resumen">Resumen</button>
-    <button data-t="clientes">Clientes</button>
-    <button data-t="agenda">Agenda</button>
-    <button data-t="limites">Límites</button>
-    <button data-t="ficha">Mi ficha</button>
+    <button data-t="facturas" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1z"/><path d="M9.5 8h5M9.5 12h5"/></svg><span>Facturas</span></button>
+    <button data-t="resumen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span>Resumen</span></button>
+    <button data-t="clientes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.3 2.5-5.5 5.5-5.5s5.5 2.2 5.5 5.5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18.5 14.8c1.7.7 3 2.3 3 5.2"/></svg><span>Clientes</span></button>
+    <button data-t="agenda"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M4 10h16"/></svg><span>Agenda</span></button>
+    <button data-t="limites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16a8 8 0 1 1 15 0"/><path d="M12 14.5l3.6-4.6"/><circle cx="12" cy="14.5" r="1.2"/></svg><span>Límites</span></button>
+    <button data-t="ficha"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg><span>Mi ficha</span></button>
   </div>
 
   <section id="t-facturas" class="card"></section>
@@ -170,12 +294,12 @@
     <label>Condición frente al IVA</label><input id="fi-cond">
     <label>Categoría de Monotributo (servicios)</label>
     <select id="fi-cat"><option value="">Sin elegir</option><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option><option>G</option><option>H</option></select>
+    <div id="fi-lim"></div>
     <div class="grid">
       <div><label>Ingresos Brutos</label><input id="fi-iibb"></div>
       <div><label>Inicio de actividades</label><input id="fi-inicio" placeholder="dd/mm/aaaa"></div>
     </div>
     <p><button class="main" id="fi-guardar">Guardar mis datos</button> <span id="fi-msg" class="mut"></span></p>
-    <div id="fi-lim"></div>
     <div id="fi-disp"></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Puntos de venta por servicio</strong>
@@ -192,8 +316,13 @@
     </div>
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pv-def" style="width:auto"> Predeterminado de ese ambiente</label>
     <p><button class="main" id="pv-guardar">Guardar punto de venta</button> <span id="pv-msg" class="mut"></span></p>
+
+    <div class="emergencia">
+      <strong>Zona de emergencia</strong>
+      <p class="mut">Si perdiste el teléfono o creés que alguien entró: corta la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde esta página.</p>
+      <button class="panic" id="panico" type="button">🛑 PÁNICO: bloquear todo</button>
+    </div>
   </section>
-  <button class="panic" id="panico">🛑 PÁNICO: bloquear todo</button>
 </main>
 
 <script>
@@ -206,6 +335,22 @@ function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); }
   for (const c of kids.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return e;
+}
+const TONOS = ['#0E6B63', '#FF7A59', '#6C5CE7', '#D98A1F', '#2A7FBA', '#C2456B', '#4C8C3F'];
+function avatar(texto) {
+  const t = (texto || '?').trim();
+  const ini = t.split(/\s+/).slice(0, 2).map(p => Array.from(p)[0] || '').join('').toUpperCase() || '?';
+  let h = 0; for (const ch of t) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return el('span', { class:'avatar', style:`--tono:${TONOS[h % TONOS.length]}` }, ini);
+}
+const SVG_APARATO = {
+  movil: '<rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M11 18.5h2"/>',
+  compu: '<rect x="3" y="4.5" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16.5V20"/>',
+};
+function iconoAparato(aparato) {
+  const e = el('span', { class:'ico' });
+  e.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${/iPhone|iPad|Android/.test(aparato || '') ? SVG_APARATO.movil : SVG_APARATO.compu}</svg>`;   // texto fijo del código, no del usuario
   return e;
 }
 async function api(path, body) {
@@ -248,6 +393,7 @@ $('panico').onclick = async () => {
   try {
     const d = await api('/api/panico', {});
     marcarBloqueada('pánico activado');
+    window.scrollTo({ top:0, behavior:'smooth' });   // el resultado se muestra arriba de todo
     mostrar([el('div', { class:'big err' }, 'Bloqueado'),
       ...d.pasos.map(p => el('div', { class: p.ok ? 'good' : 'err' }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
       el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
@@ -307,8 +453,8 @@ async function cargarFacturas() {
   try {
     const fs = await api('/api/facturas');
     box.replaceChildren(...(fs.length ? fs.map(f => el('div', { class:'item' },
-      el('div', {}, el('div', {}, f.cliente), el('div', { class:'mut' }, `${fecha(f.fecha)} · ${f.numero}`, f.ambiente === 'homologacion' ? ' · prueba' : ''),
-        el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'PDF')),
+      el('div', { class:'quien' }, avatar(f.cliente), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, f.cliente),
+        el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), f.ambiente === 'homologacion' ? ' · prueba' : '', ' · ', el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'Ver PDF')))),
       el('div', { class:'num' }, money(f.importe)))) : [el('div', { class:'mut' }, 'Todavía no hay facturas.')]));
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
@@ -332,8 +478,8 @@ async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
-      el('div', {}, el('div', {}, c.nombre, c.apodo ? el('span', { class:'mut' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
-      el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut' }, '#' + c.id),
+      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
+      el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut idc' }, '#' + c.id),
         el('button', { type:'button', onclick:() => editarCliente(c) }, 'Editar')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
@@ -400,23 +546,32 @@ async function pintarAgenda(a) {
 function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
 
 // ---------- Límites del Monotributo en la ficha ----------
+let LIM_FICHA = null;
+function infoCategoria() {
+  const box = $('fi-lim'), l = LIM_FICHA, c = $('fi-cat').value;
+  if (!l) return;
+  const e = l.escala_estado;
+  if (!c) { box.replaceChildren(el('p', { class:'mut' }, 'Elegí tu categoría para ver su límite de facturación anual.')); return; }
+  const tope = l.topes[c];
+  const confirmada = e.verificadas.includes(c);
+  box.replaceChildren(
+    el('div', { class:'catinfo' },
+      el('div', { class:'mut' }, `Categoría ${c} · servicios`),
+      el('div', { class:'big' }, `Hasta ${pesos(tope)} por año`),
+      el('div', { class:'mut' }, `Vigente desde ${fecha(l.vigente_desde)} · próxima actualización de ARCA: ${fecha(e.proxima_actualizacion)}.`),
+      el('div', { class:'mut ' + (confirmada ? 'good' : '') }, confirmada ? '✓ Valor confirmado con ARCA.' : 'Valor de referencia: confirmalo en arca.gob.ar (Monotributo → Categorías).')),
+    e.aviso ? el('div', { class:'aviso amarillo' }, '⚠ ' + e.aviso) : '');
+}
 async function fichaLimites() {
-  const box = $('fi-lim');
   try {
     const l = await api('/api/limites');
+    LIM_FICHA = l;
     const sel = $('fi-cat'), actual = sel.value;
     sel.replaceChildren(el('option', { value:'' }, 'Sin elegir'), ...Object.entries(l.topes).map(([c, t]) => el('option', { value:c }, `${c} · hasta ${pesos(t)}`)));
     sel.value = actual || l.categoria || '';
-    const e = l.escala_estado;
-    const filas = Object.entries(l.topes).map(([c, t]) => el('div', { class:'item', style: c === l.categoria ? 'font-weight:700' : '' },
-      el('div', {}, `Categoría ${c}` + (c === l.categoria ? ' (la tuya)' : '') + (e.verificadas.includes(c) ? ' · confirmada con ARCA' : '')), el('div', {}, pesos(t))));
-    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }),
-      el('strong', {}, 'Límites vigentes del Monotributo (servicios)'),
-      el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)} · Tabla cargada el ${fecha(l.actualizada)} · Próxima actualización de ARCA: ${fecha(e.proxima_actualizacion)}.`),
-      e.aviso ? el('div', { class:'aviso amarillo' }, '⚠ ' + e.aviso) : '',
-      ...filas,
-      el('p', { class:'mut' }, 'Clarita no puede consultar ARCA sola: la escala oficial está en ', el('a', { href:'https://www.arca.gob.ar', target:'_blank', rel:'noopener' }, 'arca.gob.ar'), ' (Monotributo → Categorías). Si cambió, corregila en la pestaña «Límites».'));
-  } catch (err) { box.replaceChildren(el('div', { class:'err' }, err.message)); }
+    sel.onchange = infoCategoria;
+    infoCategoria();
+  } catch (err) { $('fi-lim').replaceChildren(el('div', { class:'err' }, err.message)); }
 }
 function ajustesNodos(l) {
   const caja = el('div', { style:'margin-top:14px' });
@@ -540,6 +695,7 @@ $('r-ver').onclick = async () => {
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
   for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
@@ -576,6 +732,8 @@ function pantallaIngreso(est) {
   $('login').classList.remove('hide');
   for (const id of ['f', 'chips', 'chip-lim', 'agenda-hoy']) { const n = $(id); if (n) (n.closest('.card') || n).classList.add('hide'); }
   document.querySelector('.tabs').classList.add('hide');
+  document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
+  document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
   $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
   const haTotp = !!est.hay_totp, haPass = !!est.hay_dispositivos;
   $('login-txt').textContent = haTotp ? 'Escribí el código que muestra Google Authenticator.'
@@ -640,9 +798,10 @@ async function dispositivosPanel() {
     box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Sesiones abiertas'),
       el('p', { class:'mut' }, 'Cada aparato que entró y sigue con la sesión abierta. Si ves uno que no reconocés, cerralo y cambiá el secreto de Google Authenticator.' + (d.totp ? ' Acceso con Google Authenticator: activo.' : '')),
       ...d.sesiones.map(x => el('div', { class:'item' },
-        el('div', {}, x.nombre || x.aparato, x.actual ? el('span', { class:'good' }, ' · este aparato') : '',
-          el('div', { class:'mut' }, (x.nombre ? x.aparato + ' · ' : '') + `entró ${hace(x.creado)} · última actividad ${hace(x.ultimo)}`)),
-        el('button', { type:'button', onclick:async () => {
+        el('div', { class:'quien' }, iconoAparato(x.aparato), el('div', { style:'min-width:0' },
+          el('div', { style:'font-weight:600' }, x.nombre || x.aparato, x.actual ? el('span', { class:'good', style:'font-weight:500' }, ' · este aparato') : ''),
+          el('div', { class:'mut' }, (x.nombre ? x.aparato + ' · ' : '') + `entró ${hace(x.creado)} · última actividad ${hace(x.ultimo)}`))),
+        el('div', { class:'row' }, el('button', { type:'button', onclick:async () => {
           const n = prompt('Nombre para este aparato (vacío = usar el detectado):', x.nombre || '');
           if (n === null) return;
           try { await api('/api/auth/sesiones/nombre', { ref:x.ref, nombre:n }); pintar(); } catch (e) { alert(e.message); }
@@ -650,7 +809,7 @@ async function dispositivosPanel() {
         el('button', { type:'button', onclick:async () => {
           if (!confirm(x.actual ? 'Vas a cerrar ESTA sesión y tendrás que volver a entrar. ¿Seguro?' : `¿Cerrar la sesión de ${x.aparato}?`)) return;
           try { const r = await api('/api/auth/sesiones/cerrar', { ref:x.ref }); if (r.actual) location.reload(); else pintar(); } catch (e) { alert(e.message); }
-        } }, x.actual ? 'Salir' : 'Cerrar'))),
+        } }, x.actual ? 'Salir' : 'Cerrar')))),
       otras ? el('p', {}, el('button', { type:'button', onclick:async () => {
         if (!confirm(`¿Cerrar las otras ${otras} sesión(es) y dejar solo esta?`)) return;
         try { await api('/api/auth/sesiones/cerrar-otras', {}); pintar(); } catch (e) { alert(e.message); }
