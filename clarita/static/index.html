@@ -7,6 +7,8 @@
 <meta name="theme-color" content="#0F1311" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230E6B63'/%3E%3Cstop offset='1' stop-color='%23FF7A59'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='url(%23g)'/%3E%3Cpath d='M46 20a17 17 0 1 0 0 24' fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
 <meta name="token" content="__TOKEN__">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Clarita">
 <title>Clarita</title>
 <style>
   :root {
@@ -299,6 +301,11 @@
   <section id="t-clientes" class="card hide">
     <div id="c-lista"></div>
     <p id="c-ok" class="good hide"></p>
+    <details class="plegable"><summary>Cargar desde el PDF de una factura</summary>
+    <p class="mut">Elegí una o varias facturas que hayas emitido (el PDF original de ARCA, no una foto). Revisás los datos y recién ahí se guardan.</p>
+    <input id="c-pdf" type="file" accept="application/pdf,.pdf" multiple>
+    <div id="c-pdf-lista"></div>
+    </details>
     <details class="plegable" id="c-form"><summary id="c-titulo">Agregar un cliente</summary>
     <label>Nombre o razón social</label><input id="c-nombre">
     <label>Apodo (opcional)</label><input id="c-apodo" placeholder="ej: el flaco — para decir «facturale 50.000 al flaco»" autocomplete="off">
@@ -506,6 +513,7 @@ async function cargarFacturas() {
 }
 
 let CLIENTE_EDITANDO = null;
+let CLIENTES = [];
 function salirDeEdicionCliente() {
   CLIENTE_EDITANDO = null;
   for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
@@ -520,9 +528,39 @@ function editarCliente(c) {
   $('c-msg').className = 'mut'; $('c-msg').textContent = 'Las facturas ya emitidas no cambian: guardan los datos que tenían.';
   $('c-nombre').scrollIntoView({ behavior:'smooth', block:'center' });
 }
+function revisarDelPdf(p) {
+  const ya = CLIENTES.find(c => c.tipo === p.tipo && c.numero === p.numero);   // al día, aunque lo acabes de guardar
+  if (ya) editarCliente(ya); else { salirDeEdicionCliente(); $('c-form').open = true; $('c-ok').classList.add('hide'); }
+  $('c-nombre').value = p.nombre; $('c-tipo').value = p.tipo; $('c-nro').value = p.numero;
+  if (p.iva || !ya) $('c-iva').value = p.iva;
+  if (p.domicilio) $('c-dom').value = p.domicilio;
+  $('c-msg').className = 'mut';
+  $('c-msg').textContent = (ya ? 'Ya tenías este cliente: se actualiza. ' : '') + (p.iva ? 'Revisá los datos y guardá.' : 'No reconocí la condición frente al IVA: elegila antes de guardar.');
+  $('c-nombre').scrollIntoView({ behavior:'smooth', block:'center' });
+}
+const leerBase64 = (f) => new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => mal(new Error('No pude abrir el archivo.')); r.readAsDataURL(f); });
+$('c-pdf').onchange = async () => {
+  const archivos = [...$('c-pdf').files], caja = $('c-pdf-lista'), leidos = new Map(), nodos = [];
+  caja.replaceChildren(el('div', { class:'mut' }, 'Leyendo…'));
+  for (const f of archivos) {
+    try {
+      if (f.size > 2 * 1024 * 1024) throw new Error('El PDF es demasiado grande (máximo 2 MB).');
+      const p = await api('/api/clientes/leer-pdf', { pdf:await leerBase64(f) });
+      if (leidos.has(p.numero)) continue;
+      leidos.set(p.numero, p);
+      nodos.push(el('div', { class:'item' },
+        el('div', {}, el('b', {}, p.nombre), el('div', { class:'mut' }, `${p.tipo.toUpperCase()} ${p.numero}${p.id ? ' · ya está cargado como ' + p.nombre_actual : ''}`)),
+        el('button', { type:'button', onclick:() => revisarDelPdf(p) }, 'Revisar')));
+    } catch (e) { nodos.push(el('div', { class:'err' }, `${f.name}: ${e.message}`)); }
+  }
+  caja.replaceChildren(...nodos);
+  $('c-pdf').value = '';
+  if (archivos.length === 1 && leidos.size === 1) revisarDelPdf([...leidos.values()][0]);
+};
 async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
+    CLIENTES = cs;
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
       el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
       el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut idc' }, '#' + c.id),

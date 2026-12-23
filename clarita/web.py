@@ -8,6 +8,7 @@ Corre solo en tu computadora (127.0.0.1), no se ve desde la red. Aun así se pro
 """
 from __future__ import annotations
 
+import base64
 import re
 import secrets
 import threading
@@ -22,11 +23,12 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
-from clarita import agenda, avisos, ficha, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita import agenda, avisos, ficha, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
 HTML = Path(__file__).with_name("static") / "index.html"
+ICONO = HTML.with_name("icono-180.png")
 CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
@@ -125,7 +127,7 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
 
 
 COOKIE = "clarita_sesion"
-RUTAS_ABIERTAS = {"/", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
+RUTAS_ABIERTAS = {"/", "/apple-touch-icon.png", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
                   "/api/auth/login/opciones", "/api/auth/login/verificar",
                   "/api/auth/totp/alta", "/api/auth/totp/confirmar", "/api/auth/totp/login"}
 
@@ -193,6 +195,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
 
         envoltura.__name__ = fn.__name__
         return envoltura
+
+    @app.get("/apple-touch-icon.png")   # el iPhone lo pide al agregar a la pantalla de inicio, sin sesión
+    def icono():
+        return send_file(ICONO, mimetype="image/png")
 
     @app.get("/")
     def inicio():
@@ -696,6 +702,23 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         dom = str(d.get("domicilio", "")).strip() or None
         c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")))
         return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
+
+    @app.post("/api/clientes/leer-pdf")
+    @api
+    def cliente_leer_pdf():
+        """Propone los datos del cliente a partir de una factura en PDF. No guarda nada."""
+        crudo = str((request.json or {}).get("pdf", ""))
+        if len(crudo) > leer_factura.MAX_BYTES * 4 // 3 + 4:
+            raise ValueError("El PDF es demasiado grande (máximo 2 MB).")
+        try:
+            datos = base64.b64decode(crudo, validate=True)
+        except ValueError as exc:
+            raise ValueError("El archivo llegó dañado. Probá de nuevo.") from exc
+        ficha.sembrar(cfg, db)
+        d = leer_factura.datos_cliente(datos, db.emisor()["cuit"])
+        tipo, nro = _documento(d["tipo"], d["numero"])
+        ya = db.cliente_por_documento(tipo, nro)
+        return {**d, "id": ya.id if ya else None, "nombre_actual": ya.nombre if ya else ""}
 
     @app.post("/api/clientes/editar")
     @api
