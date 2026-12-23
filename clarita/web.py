@@ -411,11 +411,24 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         if sel and pv_frase and int(sel) != pv_frase:
             raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
         pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase)  # por servicio o predeterminado
-        return armar_pedido(cliente, a.monto, a.detalle, pv)
+        return armar_pedido(cliente, a.monto, a.detalle, pv, **_periodo(d))
 
-    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None):
+    def _periodo(d):
+        """El período facturado que se eligió en la página. Sin fechas, lo decide el facturador (1° del mes a hoy)."""
+        desde, hasta = str(d.get("desde") or ""), str(d.get("hasta") or "")
+        if not (desde or hasta):
+            return {}
+        try:
+            desde, hasta = date.fromisoformat(desde), date.fromisoformat(hasta)
+        except ValueError as exc:
+            raise ValueError("Para el período completá las dos fechas, desde y hasta.") from exc
+        if desde > hasta:
+            raise ValueError("El período empieza después de terminar: revisá las fechas.")
+        return {"desde": desde, "hasta": hasta}
+
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, desde=None, hasta=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, desde, hasta, punto_venta=pv)
         if agenda_id:
             db.actualizar_pedido(pid, agenda_id=agenda_id)
         alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
@@ -428,6 +441,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "cliente": cliente.nombre,
             "importe": str(monto),
             "detalle": detalle,
+            "desde": desde.isoformat() if desde else None,
+            "hasta": hasta.isoformat() if hasta else None,
             "confirmacion": cfg.seguridad.confirmacion,
         }
 

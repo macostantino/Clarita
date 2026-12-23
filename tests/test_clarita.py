@@ -2149,3 +2149,17 @@ def test_pdf_tiene_el_formato_del_modelo_y_el_detalle_entero(tmp_path):
         assert esperado in texto
     for palabra in detalle.split():
         assert palabra in texto
+
+
+def test_web_periodo_elegido_en_la_pagina(web):
+    c, post, f, cfg = web
+    frase = "facturale 50.000 a jose"
+    assert "las dos fechas" in post("/api/decir", {"frase": frase, "desde": "2026-10-01"}).get_json()["error"]
+    assert "empieza después" in post("/api/decir", {"frase": frase, "desde": "2026-10-31", "hasta": "2026-10-01"}).get_json()["error"]
+    d = post("/api/decir", {"frase": frase, "desde": "2026-10-01", "hasta": "2026-10-31"}).get_json()
+    assert (d["desde"], d["hasta"]) == ("2026-10-01", "2026-10-31")
+    p = f.db.pedido(d["pedido"])
+    assert (str(p["desde"]), str(p["hasta"])) == ("2026-10-01", "2026-10-31")
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 200
+    xml = next(cuerpo for accion, cuerpo in reversed(f.wsfe.sesion.pedidos) if "FECAESolicitar" in accion)
+    assert "<ar:FchServDesde>20261001</ar:FchServDesde>" in xml and "<ar:FchServHasta>20261031</ar:FchServHasta>" in xml

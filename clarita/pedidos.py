@@ -80,7 +80,8 @@ def pedir(
             cfg.email,
             [cfg.email.enviar_a],
             f"Clarita: código para facturar ({codigo})",
-            f"Pedido #{pid}\nFactura C a {cliente.nombre}\nImporte: $ {importe:,.2f} ({cfg.ambiente})\nPunto de venta: {pv}\n\n"
+            f"Pedido #{pid}\nFactura C a {cliente.nombre}\nImporte: $ {importe:,.2f} ({cfg.ambiente})\nPunto de venta: {pv}\n"
+            + (f"Período: {desde:%d/%m/%Y} al {hasta:%d/%m/%Y}\n" if desde and hasta else "") + "\n"
             f"Código: {codigo}\nVence en {sg.minutos_codigo} minutos.\n\n"
             "Si no pediste esta factura, ignorá este mail y no pasa nada.",
         )

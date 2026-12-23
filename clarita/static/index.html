@@ -102,10 +102,11 @@
     background-repeat:no-repeat; background-position:right 13px center; }
   input::placeholder { color:color-mix(in srgb, var(--mut) 70%, transparent); }
   input:focus, select:focus { outline:none; border-color:var(--acc); background:var(--card); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 17%, transparent); }
+  input[type=date] { min-width:0; min-height:48px; -webkit-appearance:none; appearance:none; }   /* en iPhone, si no, se sale de su caja */
   input[type=checkbox] { accent-color:var(--acc); }
   label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .grid > div { display:flex; flex-direction:column; justify-content:flex-end; }   /* si una etiqueta ocupa dos renglones, las cajas siguen alineadas */
+  .grid > div { display:flex; flex-direction:column; justify-content:flex-end; min-width:0; }   /* si una etiqueta ocupa dos renglones, las cajas siguen alineadas */
 
   /* --- botones --- */
   button { padding:11px 17px; border-radius:13px; border:1px solid var(--line); background:var(--card); font-weight:600; font-size:15px; cursor:pointer;
@@ -271,6 +272,11 @@
       <span class="mut" style="white-space:nowrap">Servicio</span>
       <select id="pv"></select>
     </div>
+    <div class="grid" style="margin-top:10px">
+      <div><label>Período desde</label><input type="date" id="f-desde"></div>
+      <div><label>Hasta</label><input type="date" id="f-hasta"></div>
+    </div>
+    <div class="mut">Opcional. Vacío: del 1° del mes hasta hoy.</div>
     <div class="chips" id="chips"></div>
   </div>
 
@@ -505,16 +511,16 @@ $('f').onsubmit = async (ev) => {
   const frase = $('frase').value.trim(); if (!frase) return;
   $('enviar').disabled = true;
   try {
-    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null });
+    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null, desde: $('f-desde').value, hasta: $('f-hasta').value });
     if (d.tipo === 'resumen') { mostrar([el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
-    else pedirConfirmacion(d);
+    else { pedirConfirmacion(d); $('f-desde').value = $('f-hasta').value = ''; }   // que no quede para la factura siguiente
   } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
   $('enviar').disabled = false;
 };
 
 function pedirConfirmacion(d) {
   const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
-  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
+  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.desde ? ` · período ${fecha(d.desde)} al ${fecha(d.hasta)}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
   const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
