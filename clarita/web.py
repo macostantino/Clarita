@@ -150,6 +150,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     def proteger():
         if request.host not in hosts:
             abort(403)
+        try:
+            db.revivir()
+        except Exception:
+            return jsonify(error="La base de datos no responde. Probá de nuevo en unos segundos."), 503
         if nube and request.path == "/api/cron/agenda":
             return  # tiene su propia clave (CRON_SECRET)
         if nube and request.path not in RUTAS_ABIERTAS:

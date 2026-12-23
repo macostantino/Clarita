@@ -312,12 +312,8 @@ class DB:
     def __init__(self, destino: str | Path):
         self.pg = es_url_postgres(destino)
         if self.pg:
-            try:
-                import psycopg
-                from psycopg.rows import dict_row
-            except ImportError as exc:  # pragma: no cover
-                raise RuntimeError("Falta psycopg: pip install -r requirements.txt") from exc
-            self.con = psycopg.connect(str(destino), row_factory=dict_row, connect_timeout=30, autocommit=True, prepare_threshold=None)
+            self._destino = str(destino)
+            self.con = self._conectar_pg()
             self.con.execute(ESQUEMA_PG)
         else:
             ruta = Path(destino)
@@ -327,6 +323,33 @@ class DB:
             self.con.row_factory = sqlite3.Row
             self.con.executescript(ESQUEMA_SQLITE)
         self._migrar()
+
+    def _conectar_pg(self):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:  # pragma: no cover
+            raise RuntimeError("Falta psycopg: pip install -r requirements.txt") from exc
+        return psycopg.connect(self._destino, row_factory=dict_row, connect_timeout=30, autocommit=True, prepare_threshold=None)
+
+    def _reconectar(self) -> None:
+        try:
+            self.con.close()
+        except Exception:
+            pass
+        self.con = self._conectar_pg()
+
+    def revivir(self) -> bool:
+        """En la nube la conexión se duerme entre pedidos (Neon corta las inactivas y la función la sigue guardando).
+        Se prueba antes de usarla y, si murió, se reabre. Devuelve True si tuvo que reconectar."""
+        if not self.pg:
+            return False
+        try:
+            self.con.execute("SELECT 1")
+            return False
+        except Exception:
+            self._reconectar()
+            return True
 
     def _migrar(self) -> None:
         """Agrega columnas nuevas a bases creadas con versiones anteriores."""
@@ -361,11 +384,20 @@ class DB:
         return sql.replace("?", "%s") if self.pg else sql
 
     def _ejecutar(self, sql: str, params=()):
-        try:
-            return self.con.execute(self._sql(sql), params)
-        except Exception:
-            self.con.rollback()
-            raise
+        for intento in (1, 2):
+            try:
+                return self.con.execute(self._sql(sql), params)
+            except Exception as exc:
+                muerta = self.pg and (getattr(self.con, "closed", False) or getattr(self.con, "broken", False)
+                                      or type(exc).__name__ in ("OperationalError", "InterfaceError"))
+                try:
+                    self.con.rollback()
+                except Exception:   # con la conexión muerta el rollback también falla y taparía el error de verdad
+                    pass
+                if muerta and intento == 1 and sql.lstrip().upper().startswith("SELECT"):
+                    self._reconectar()   # solo se repiten lecturas: repetir una escritura podría duplicarla
+                    continue
+                raise
 
     def _insertar(self, sql: str, params) -> int:
         """INSERT que devuelve el id nuevo, en ambos motores."""

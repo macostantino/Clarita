@@ -728,13 +728,23 @@ async function entrarConPasskey() {
     response: { clientDataJSON: b64u.deBuf(c.response.clientDataJSON), authenticatorData: b64u.deBuf(c.response.authenticatorData),
                 signature: b64u.deBuf(c.response.signature), userHandle: c.response.userHandle ? b64u.deBuf(c.response.userHandle) : null } } });
 }
-function pantallaIngreso(est) {
+function ocultarApp() {
   $('login').classList.remove('hide');
   for (const id of ['f', 'chips', 'chip-lim', 'agenda-hoy']) { const n = $(id); if (n) (n.closest('.card') || n).classList.add('hide'); }
   document.querySelector('.tabs').classList.add('hide');
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
   $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
+}
+function pantallaSinConexion(e) {
+  ocultarApp();
+  for (const id of ['login-codigo', 'login-alta', 'login-qr', 'login-entrar']) $(id).classList.add('hide');
+  $('login-txt').textContent = 'No pude verificar tu sesión, así que por seguridad no muestro nada. Tu clave no tiene nada que ver.';
+  $('login-msg').className = 'err'; $('login-msg').textContent = (e && e.message) || 'El servidor no respondió.';
+  $('login-msg').after(el('p', { class:'row' }, el('button', { class:'main', type:'button', onclick:() => location.reload() }, 'Reintentar')));
+}
+function pantallaIngreso(est) {
+  ocultarApp();
   const haTotp = !!est.hay_totp, haPass = !!est.hay_dispositivos;
   $('login-txt').textContent = haTotp ? 'Escribí el código que muestra Google Authenticator.'
     : haPass ? 'Entrá con Face ID, huella o el PIN de tu teléfono.'
@@ -775,8 +785,9 @@ function pantallaIngreso(est) {
   $('login-qr-ok').onclick = hacer(async () => { await api('/api/auth/totp/confirmar', { desafio, codigo: $('login-qr-cod').value, nombre: nombreAparato('login-aparato2') }); });
 }
 async function arrancar() {
-  let est = null;
-  try { est = await api('/api/auth/estado'); } catch { est = null; }   // en la versión local esa ruta no existe
+  let est = null, fallo = null;
+  try { est = await api('/api/auth/estado'); } catch (e) { fallo = e; }   // en la versión local esa ruta no existe
+  if (!est && TOKEN === 'nube') return pantallaSinConexion(fallo);   // en la nube, si no se puede verificar la sesión NO se muestra la app
   if (est && !est.autenticado) return pantallaIngreso(est);
   if (est) { $('salir').classList.remove('hide'); dispositivosPanel(); }
   await iniciar();
