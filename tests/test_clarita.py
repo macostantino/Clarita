@@ -1035,7 +1035,7 @@ def nube(pedidos_env):
     pedidos, cfg, f, pedir, mails = pedidos_env
     cfg.seguridad.confirmacion = "pantalla"
     reloj = {"t": datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)}
-    acceso = Acceso(f.db, "clarita.test", ORIGEN, clave_alta="k" * 20, reloj=lambda: reloj["t"])
+    acceso = Acceso(f.db, "clarita.test", ORIGEN, clave_alta="k" * 20, reloj=lambda: reloj["t"], secreto="s" * 40)
     app = crear_app(cfg, f.db, f, acceso=acceso, origen=ORIGEN, cron_secreto="cron-secreto")
     return app.test_client(), acceso, f, cfg, reloj
 
@@ -1053,7 +1053,7 @@ def test_nube_sin_sesion_no_se_ve_nada(nube):
     assert g("/api/meta").status_code == 401 and g("/api/facturas").status_code == 401
     assert g("/factura/1.pdf").status_code == 401 and g("/api/limites").status_code == 401
     assert g("/").status_code == 200 and "__TOKEN__" not in g("/").text  # la página sola no tiene datos
-    assert g("/api/auth/estado").get_json() == {"autenticado": False, "hay_dispositivos": False}
+    assert g("/api/auth/estado").get_json() == {"autenticado": False, "hay_dispositivos": False, "hay_totp": False}
     assert c.get("/api/meta", base_url="https://otro.example").status_code == 403  # otro host (URL de preview)
     assert c.post("/api/decir", json={"frase": "x"}, base_url=ORIGEN).status_code == 401
     assert "Strict-Transport-Security" in g("/").headers
@@ -1184,3 +1184,84 @@ def test_login_no_pide_llavero_de_contrasenas():
     assert 'type="password"' not in campo and 'type="text"' in campo
     assert 'autocomplete="off"' in campo and "secreto" in campo
     assert "-webkit-text-security: disc" in html
+
+
+# --- acceso con app autenticadora (Google Authenticator) ---
+def test_totp_vectores_oficiales_rfc6238():
+    import base64
+
+    from clarita import totp
+
+    s = base64.b32encode(b"12345678901234567890").decode().rstrip("=")
+    assert [totp.codigo(s, t // 30) for t in (59, 1111111109, 1234567890)] == ["287082", "081804", "005924"]
+    assert totp.verificar(s, "287082", 59) == 1
+    assert totp.verificar(s, "287082", 59 + 30) == 1          # tolera 30 s de diferencia de reloj
+    assert totp.verificar(s, "287082", 59 + 120) is None      # pero no más
+    assert totp.verificar(s, "287082", 59, ultimo_paso=1) is None   # un código sirve una sola vez
+    assert totp.verificar(s, "28708", 59) is None and totp.verificar(s, "abcdef", 59) is None
+
+
+def test_totp_el_secreto_se_guarda_cifrado(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "1.1.1.1")
+    assert a["qr"].startswith("data:image/png;base64,") and a["uri"].startswith("otpauth://totp/Clarita:")
+    t = reloj["t"].timestamp()
+    acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(t)), "1.1.1.1")
+    guardado = f.db.sistema_get("totp")
+    assert a["secreto"] not in guardado                         # en la base no está el secreto en claro
+    assert totp.descifrar(__import__("json").loads(guardado)["s"], "s" * 40) == a["secreto"]
+    assert totp.descifrar(__import__("json").loads(guardado)["s"], "otro" * 10) is None   # y sin CLARITA_SECRETO no se abre
+
+
+def test_totp_alta_login_y_barreras(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    est = lambda: c.get("/api/auth/estado", base_url=ORIGEN).get_json()  # noqa: E731
+    assert est()["hay_totp"] is False
+    # clave de alta equivocada: no entrega nada
+    assert post("/api/auth/totp/alta", {"clave": "mal"}).status_code == 403
+    a = post("/api/auth/totp/alta", {"clave": "k" * 20}).get_json()
+    assert a["secreto"] and a["qr"]
+    # un código incorrecto no activa nada, pero deja reintentar sin repetir el QR
+    assert post("/api/auth/totp/confirmar", {"desafio": a["desafio"], "codigo": "000000"}).status_code == 403
+    assert est()["hay_totp"] is False
+    paso = totp.paso_de(reloj["t"].timestamp())
+    r = post("/api/auth/totp/confirmar", {"desafio": a["desafio"], "codigo": totp.codigo(a["secreto"], paso)})
+    assert r.status_code == 200 and "clarita_sesion" in r.headers.get("Set-Cookie", "")   # el primer alta deja la sesión abierta
+    assert est()["hay_totp"] is True
+    # el desafío ya se gastó: no se puede reusar para pisar el secreto
+    assert post("/api/auth/totp/confirmar", {"desafio": a["desafio"], "codigo": totp.codigo(a["secreto"], paso + 1)}).status_code == 403
+    # con un método activo, nadie sin sesión puede iniciar otro alta aunque tenga la clave de alta
+    c.delete_cookie("clarita_sesion", domain="clarita.test")
+    assert post("/api/auth/totp/alta", {"clave": "k" * 20}).status_code == 403
+    # login: el mismo código del alta ya se usó; hace falta el siguiente
+    assert post("/api/auth/totp/login", {"codigo": totp.codigo(a["secreto"], paso)}).status_code == 403
+    reloj["t"] += timedelta(minutes=16)      # pasó la ventana de bloqueo por los intentos fallidos de arriba
+    paso = totp.paso_de(reloj["t"].timestamp())
+    ok = post("/api/auth/totp/login", {"codigo": totp.codigo(a["secreto"], paso)})
+    assert ok.status_code == 200 and "clarita_sesion" in ok.headers.get("Set-Cookie", "")
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 200
+    # y ese mismo código no vale dos veces (alguien que lo vio por encima)
+    c.delete_cookie("clarita_sesion", domain="clarita.test")
+    assert post("/api/auth/totp/login", {"codigo": totp.codigo(a["secreto"], paso)}).status_code == 403
+
+
+def test_totp_limita_intentos_y_el_panico_lo_borra(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "9.9.9.9")
+    acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "9.9.9.9")
+    for i in range(5):
+        assert post("/api/auth/totp/login", {"codigo": f"11111{i}"}).status_code == 403
+    assert post("/api/auth/totp/login", {"codigo": "222222"}).status_code == 429       # ya no deja probar más desde ese origen
+    # pánico: se cierran las sesiones y el secreto desaparece; para volver hay que usar la clave de alta
+    assert acceso.cortar_todo()[1] >= 1
+    assert acceso.estado(None)["hay_totp"] is False
+    reloj["t"] += timedelta(hours=2)
+    assert acceso.totp_iniciar_alta(None, "k" * 20, "2.2.2.2")["secreto"]

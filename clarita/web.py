@@ -120,7 +120,8 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
 
 COOKIE = "clarita_sesion"
 RUTAS_ABIERTAS = {"/", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
-                  "/api/auth/login/opciones", "/api/auth/login/verificar"}
+                  "/api/auth/login/opciones", "/api/auth/login/verificar",
+                  "/api/auth/totp/alta", "/api/auth/totp/confirmar", "/api/auth/totp/login"}
 
 
 def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: str = "", cron_secreto: str = "") -> Flask:
@@ -248,6 +249,27 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         def auth_login_verificar():
             d = request.json or {}
             return _respuesta_sesion(acceso.verificar_login(d["desafio"], d["credencial"], de_donde(), request.headers.get("User-Agent", "")))
+
+        @app.post("/api/auth/totp/alta")
+        @_auth
+        def auth_totp_alta():
+            d = request.json or {}
+            r = jsonify(acceso.totp_iniciar_alta(cookie(), str(d.get("clave", "")), de_donde()))
+            r.headers["Cache-Control"] = "no-store"
+            return r
+
+        @app.post("/api/auth/totp/confirmar")
+        @_auth
+        def auth_totp_confirmar():
+            d = request.json or {}
+            tok = acceso.totp_confirmar_alta(cookie(), str(d["desafio"]), str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", ""))
+            return _respuesta_sesion(tok) if tok else jsonify({"ok": True})
+
+        @app.post("/api/auth/totp/login")
+        @_auth
+        def auth_totp_login():
+            d = request.json or {}
+            return _respuesta_sesion(acceso.totp_login(str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", "")))
 
         @app.post("/api/auth/salir")
         @_auth

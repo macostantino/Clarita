@@ -65,6 +65,18 @@ Variables de entorno (todas en Vercel; las marcadas con 🔒 como *Sensitive*):
 
 Si falta algo, la página responde 503 y dice qué variable falta. El tope por factura y por día se ajustan con `CLARITA_TOPE_FACTURA`, `CLARITA_MAX_FACTURAS_DIA` y `CLARITA_MAX_IMPORTE_DIA`.
 
+### Entrar con Google Authenticator (o con Face ID)
+
+La primera vez, la pantalla de ingreso pide la clave de alta (`CLARITA_ENROLL_KEY`) y ofrece dos caminos: **Google Authenticator**
+(código de 6 dígitos, anda en cualquier aparato) o **passkey** (Face ID / huella). Con Google Authenticator se muestra un QR, una clave
+para copiar y un enlace «Abrir en Google Authenticator» (para cuando el QR hay que escanearlo desde el mismo teléfono). La app solo
+se activa cuando escribís un código válido.
+
+- El secreto se guarda **cifrado** con una clave derivada de `CLARITA_SECRETO`: la base sola no alcanza para generar códigos.
+- Un código sirve una sola vez; se toleran ±30 s de diferencia de reloj.
+- Más estricto que las passkeys: 5 errores por origen cada 15 minutos y 10 en total por hora, porque son solo 6 dígitos.
+- El botón de pánico borra también el secreto: para volver hay que usar la clave de alta.
+
 ## Botón de pánico
 
 El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:
