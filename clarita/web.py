@@ -423,10 +423,29 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         sel = d.get("punto_venta")
         if sel and pv_frase and int(sel) != pv_frase:
             raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
-        pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase, cliente_pv=cliente.punto_venta)  # servicio elegido > frase > el del cliente > predeterminado
-        return armar_pedido(cliente, a.monto, a.detalle, pv)
+        # servicio elegido > frase > el del cliente > predeterminado de la ficha
+        pv, origen = ficha.elegir_punto_venta_y_origen(db, cfg, int(sel) if sel else pv_frase, cliente_pv=cliente.punto_venta)
+        if sel:
+            origen = "elegido"
+        elif pv_frase:
+            origen = "frase"
+        return armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen)
 
-    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None):
+    def _porque(origen, cliente, pv):
+        """Por qué se eligió ese punto de venta, dicho para quien está por confirmar la factura."""
+        return {
+            "elegido": "Lo elegiste vos.",
+            "indicado": "Lo elegiste vos.",
+            "frase": "Lo nombraste en el pedido.",
+            "agenda": "Es el que tiene este vencimiento de la Agenda.",
+            "cliente": f"Es el servicio asignado a {cliente.nombre}.",
+            "predeterminado": f"{cliente.nombre} no tiene un servicio asignado: se usa el predeterminado de tu ficha.",
+            "unico": "Es tu único punto de venta.",
+            "cliente_ausente": f"{cliente.nombre} tiene asignado el punto de venta {cliente.punto_venta}, que no existe en {cfg.ambiente}: "
+                               "se usa el predeterminado de tu ficha.",
+        }.get(origen, "")
+
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
         pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
         if agenda_id:
@@ -436,6 +455,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "aviso": monotributo.aviso_por_factura(_limites_json(cfg, db), monto),
             "punto_venta": pv,
             "servicio": alias or "",
+            "origen_servicio": origen or "",
+            "porque_servicio": _porque(origen, cliente, pv),
             "tipo": "facturar",
             "pedido": pid,
             "cliente": cliente.nombre,
@@ -511,8 +532,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             raise ValueError("Ese vencimiento ya terminó.")
         cliente = db.cliente(item["cliente_id"])
         monto = Decimal(str(d["importe"])) if d.get("importe") else Decimal(str(item["importe"]))
-        pv = ficha.elegir_punto_venta(db, cfg, item["punto_venta"], cliente_pv=cliente.punto_venta)
-        return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"])
+        pv, origen = ficha.elegir_punto_venta_y_origen(db, cfg, item["punto_venta"], cliente_pv=cliente.punto_venta)
+        if item["punto_venta"]:
+            origen = "agenda"
+        return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"], origen=origen)
 
     @app.post("/api/confirmar")
     @api

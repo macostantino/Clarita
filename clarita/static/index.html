@@ -82,6 +82,13 @@
   .vistas button { flex:1 1 0; border:0; border-radius:99px; padding:8px 10px; background:transparent; box-shadow:none; font-weight:600; color:var(--mut); }
   .vistas button[aria-selected="true"] { background:var(--card); color:var(--ink); box-shadow:0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent); }
   .form-ag { display:block; }
+  .pv-destacado { margin:10px 0; padding:12px 14px; border-radius:14px; border:1.5px solid var(--acc); background:color-mix(in srgb, var(--acc) 12%, transparent); }
+  .pv-destacado.ojo { border-color:var(--warn, #C98A1B); background:color-mix(in srgb, var(--warn, #C98A1B) 16%, transparent); }
+  .pv-rotulo { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--acc); }
+  .pv-destacado.ojo .pv-rotulo { color:var(--warn, #C98A1B); }
+  .pv-valor { font-size:20px; font-weight:800; margin-top:2px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .pv-nombre { font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:3px 9px; border-radius:99px; background:var(--acc); color:var(--card); }
+  .pv-porque { margin-top:4px; font-size:13px; color:var(--mut); }
   .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
   .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .ag-cab b { font-size:16px; }
@@ -544,7 +551,12 @@ $('f').onsubmit = async (ev) => {
 
 function pedirConfirmacion(d) {
   const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
-  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
+  const aparte = ['cliente_ausente'].includes(d.origen_servicio);   // se usó otro del que tenía asignado: que se note más
+  const pvBox = el('div', { class:'pv-destacado' + (aparte ? ' ojo' : '') },
+    el('div', { class:'pv-rotulo' }, 'Se factura por'),
+    el('div', { class:'pv-valor' }, `Punto de venta ${d.punto_venta}`, d.servicio ? el('span', { class:'pv-nombre' }, d.servicio) : ''),
+    d.porque_servicio ? el('div', { class:'pv-porque' }, d.porque_servicio) : '');
+  const det = d.detalle ? el('div', { class:'mut' }, d.detalle) : '';
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
   const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
@@ -566,7 +578,8 @@ function pedirConfirmacion(d) {
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
   };
   no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
-  mostrar([titulo, det, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  mostrar([titulo, pvBox, det, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  pvBox.scrollIntoView({ behavior:'smooth', block:'center' });   // que el punto de venta quede a la vista, no tapado por el menú
 }
 
 function resumenNodos(d) {

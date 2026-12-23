@@ -2406,3 +2406,52 @@ def test_pagina_clientes_tiene_el_servicio_por_defecto():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     for pieza in ('id="c-pv"', "function llenarServicioCliente", "function servicioDe", "punto_venta:$('c-pv').value", "llenarServicioCliente(c.punto_venta)"):
         assert pieza in html, pieza
+
+
+# --- el punto de venta con el que se factura se muestra, con el motivo ---
+def test_el_origen_del_punto_de_venta(web):
+    c, post, f, cfg = web
+    db = f.db
+    cfg.seguridad.max_facturas_por_dia = 50        # este test arma muchos pedidos seguidos
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(3, cfg.ambiente, None, "Inmobiliaria", "inmobiliario", True)
+    db.guardar_punto_venta(4, cfg.ambiente, None, "Profesional", "profesional", False)
+    quien = lambda **kw: ficha.elegir_punto_venta_y_origen(db, cfg, **kw)   # noqa: E731
+    assert quien() == (3, "predeterminado")
+    assert quien(cliente_pv=4) == (4, "cliente")
+    assert quien(numero=3, cliente_pv=4) == (3, "indicado")
+    assert quien(texto="a ana inmobiliario", cliente_pv=4) == (3, "frase")
+    assert quien(cliente_pv=99) == (3, "cliente_ausente")      # el del cliente no existe acá: se usa el predeterminado, y se avisa
+
+    ana = db.agregar_cliente("Ana Gómez", 96, 30123457, 5, punto_venta=4)
+    beto = db.agregar_cliente("Beto Ruiz", 96, 30123458, 5)
+    zeta = db.agregar_cliente("Zeta Sur", 96, 30123459, 5, punto_venta=77)
+    pedir = lambda frase, **kw: post("/api/decir", {"frase": frase, **kw}).get_json()   # noqa: E731
+    d = pedir("facturale 1000 a ana")
+    assert (d["punto_venta"], d["origen_servicio"]) == (4, "cliente") and "Ana Gómez" in d["porque_servicio"] and "asignado" in d["porque_servicio"]
+    d = pedir("facturale 1000 a beto")
+    assert (d["punto_venta"], d["origen_servicio"]) == (3, "predeterminado") and "no tiene un servicio asignado" in d["porque_servicio"]
+    d = pedir("facturale 1000 a ana inmobiliario")
+    assert (d["punto_venta"], d["origen_servicio"]) == (3, "frase")
+    d = pedir("facturale 1000 a ana", punto_venta="3")
+    assert (d["punto_venta"], d["origen_servicio"]) == (3, "elegido") and d["porque_servicio"] == "Lo elegiste vos."
+    d = pedir("facturale 1000 a zeta")
+    assert (d["punto_venta"], d["origen_servicio"]) == (3, "cliente_ausente") and "77" in d["porque_servicio"] and "predeterminado" in d["porque_servicio"]
+    # desde la Agenda: el del vencimiento manda; sin él, el del cliente
+    con = db.agregar_agenda(ana.id, 5000, None, 3, "unica", "2026-12-01")
+    sin = db.agregar_agenda(ana.id, 5000, None, None, "unica", "2026-12-02")
+    d = post("/api/agenda/preparar", {"id": con}).get_json()
+    assert "error" not in d, d
+    assert (d["punto_venta"], d["origen_servicio"]) == (3, "agenda")
+    d = post("/api/agenda/preparar", {"id": sin}).get_json()
+    assert (d["punto_venta"], d["origen_servicio"]) == (4, "cliente")
+
+
+def test_pagina_resalta_el_punto_de_venta_al_confirmar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    i = html.index("function pedirConfirmacion")
+    cuerpo = html[i:i + 3500]
+    for pieza in ("pv-destacado", "'Se factura por'", "d.porque_servicio", "cliente_ausente", "mostrar([titulo, pvBox"):
+        assert pieza in cuerpo, pieza
+    for css in (".pv-destacado {", ".pv-destacado.ojo", ".pv-valor", ".pv-nombre"):
+        assert css in html, css
