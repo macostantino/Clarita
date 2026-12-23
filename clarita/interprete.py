@@ -1,7 +1,8 @@
 """Entiende frases como "facturale 50.000 a pedro" o "cuánto facturé en noviembre a acme".
 
 Es determinístico (reglas), sin IA externa: no manda tus frases a ningún servicio, no cuesta nada y
-no se lo puede engañar con texto malicioso. Nunca emite nada: solo devuelve una Accion que después
+no se lo puede engañar con texto malicioso. Es el intérprete de respaldo: Clarita lo usa cuando no hay IA
+configurada (clarita.ia) o cuando la IA falla. Nunca emite nada: solo devuelve una Accion que después
 pasa por pedidos.pedir() (código por mail) o por db.resumen() (solo lectura).
 """
 from __future__ import annotations

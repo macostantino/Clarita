@@ -23,7 +23,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
-from clarita import agenda, avisos, emergencia, ficha, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita import agenda, avisos, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -230,6 +230,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "hoy": reloj.hoy().isoformat(),
             "bloqueado": db.bloqueado(),
             "kms": kms is not None,
+            "ia": ia.disponible(),
         }
 
     if nube:
@@ -410,23 +411,59 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         except Exception as exc:
             return jsonify(error=f"El bloqueo local se hizo, pero algo falló después: {type(exc).__name__}: {exc}"), 500
 
+    def _entender(frase, historial):
+        """Interpreta la frase con IA si hay clave; si no hay o falla, con reglas (y se avisa). Devuelve (orden, vía, aviso)."""
+        aviso = ""
+        if ia.disponible():
+            try:
+                return ia.interpretar(frase, reloj.hoy(), historial), "ia", ""
+            except ValueError:
+                raise
+            except Exception as exc:
+                db.auditar("ia_error", f"{type(exc).__name__}: {str(exc)[:200]}")
+                aviso = "No pude usar la IA en este momento; entendí tu pedido con reglas simples. Revisalo bien."
+        return interpretar(frase), "reglas", aviso
+
     @app.post("/api/decir")
     @api
     def decir():
         d = request.json or {}
         frase = str(d.get("frase", ""))
         frase_limpia, pv_frase = ficha.detectar_servicio(db, cfg, frase)
-        a = interpretar(frase_limpia)
+        a, via, aviso_ia = _entender(frase_limpia, ia.limpiar_historial(d.get("historial")))
+        if isinstance(a, ia.Pregunta):    # la IA necesita que aclares algo: se le contesta y sigue la charla
+            return {"tipo": "pregunta", "texto": a.texto, "interprete": via}
         if a.tipo == "resumen":
-            return {"tipo": "resumen", **_resumen_json(db, cfg, a.desde, a.hasta, a.cliente)}
+            return {"tipo": "resumen", "interprete": via, "aviso_ia": aviso_ia, **_resumen_json(db, cfg, a.desde, a.hasta, a.cliente)}
         cliente = db.buscar_cliente(a.cliente)  # ambiguo o inexistente: avisa antes de pedir nada
         sel = d.get("punto_venta")
         if sel and pv_frase and int(sel) != pv_frase:
             raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
-        pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase, cliente_pv=cliente.punto_venta)  # servicio elegido > frase > el del cliente > predeterminado
-        return armar_pedido(cliente, a.monto, a.detalle, pv)
+        # servicio elegido > frase > el del cliente > predeterminado de la ficha
+        pv, origen = ficha.elegir_punto_venta_y_origen(db, cfg, int(sel) if sel else pv_frase, cliente_pv=cliente.punto_venta)
+        if sel:
+            origen = "elegido"
+        elif pv_frase:
+            origen = "frase"
+        r = armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen)
+        r["interprete"], r["aviso_ia"] = via, aviso_ia
+        return r
 
-    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None):
+    def _porque(origen, cliente, pv):
+        """Por qué se eligió ese punto de venta, dicho para quien está por confirmar la factura."""
+        return {
+            "elegido": "Lo elegiste vos.",
+            "indicado": "Lo elegiste vos.",
+            "frase": "Lo nombraste en el pedido.",
+            "agenda": "Es el que tiene este vencimiento de la Agenda.",
+            "cliente": f"Es el servicio asignado a {cliente.nombre}.",
+            "predeterminado": f"{cliente.nombre} no tiene un servicio asignado: se usa el predeterminado de tu ficha.",
+            "unico": "Es tu único punto de venta.",
+            "cliente_ausente": f"{cliente.nombre} tiene asignado el punto de venta {cliente.punto_venta}, que no existe en {cfg.ambiente}: "
+                               "se usa el predeterminado de tu ficha.",
+        }.get(origen, "")
+
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
         pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
         if agenda_id:
@@ -436,6 +473,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "aviso": monotributo.aviso_por_factura(_limites_json(cfg, db), monto),
             "punto_venta": pv,
             "servicio": alias or "",
+            "origen_servicio": origen or "",
+            "porque_servicio": _porque(origen, cliente, pv),
             "tipo": "facturar",
             "pedido": pid,
             "cliente": cliente.nombre,
@@ -511,8 +550,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             raise ValueError("Ese vencimiento ya terminó.")
         cliente = db.cliente(item["cliente_id"])
         monto = Decimal(str(d["importe"])) if d.get("importe") else Decimal(str(item["importe"]))
-        pv = ficha.elegir_punto_venta(db, cfg, item["punto_venta"], cliente_pv=cliente.punto_venta)
-        return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"])
+        pv, origen = ficha.elegir_punto_venta_y_origen(db, cfg, item["punto_venta"], cliente_pv=cliente.punto_venta)
+        if item["punto_venta"]:
+            origen = "agenda"
+        return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"], origen=origen)
 
     @app.post("/api/confirmar")
     @api
@@ -529,6 +570,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "cae": str(r.cae),
             "factura_id": fila["id"],
             "observaciones": [f"[{c}] {m}" for c, m in r.observaciones],
+            "aviso_mail": (f"La factura salió bien, pero no pude mandar el mail: {r.mail_error}" if r.mail_error else "")
         }
 
     @app.get("/api/ficha")

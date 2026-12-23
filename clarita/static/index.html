@@ -82,6 +82,22 @@
   .vistas button { flex:1 1 0; border:0; border-radius:99px; padding:8px 10px; background:transparent; box-shadow:none; font-weight:600; color:var(--mut); }
   .vistas button[aria-selected="true"] { background:var(--card); color:var(--ink); box-shadow:0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent); }
   .form-ag { display:block; }
+  .mic { flex:none; width:56px; padding:0; border-radius:15px; display:grid; place-items:center; color:var(--acc); }
+  .mic svg { width:24px; height:24px; stroke:currentColor; fill:none; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+  .mic[aria-pressed="true"] { background:var(--bad); border-color:var(--bad); color:#fff; animation:latido 1.1s ease-in-out infinite; }
+  @keyframes latido { 0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad) 45%, transparent); } 50% { box-shadow:0 0 0 9px transparent; } }
+  .voz-estado { margin-top:8px; font-size:13px; }
+  .charla { margin:10px 0; padding:12px 14px; border-radius:14px; background:color-mix(in srgb, var(--pop) 12%, transparent); border:1.5px solid color-mix(in srgb, var(--pop) 45%, transparent); }
+  .charla .rotulo { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--pop); }
+  .charla .pregunta { font-size:18px; font-weight:700; margin-top:2px; }
+  @media (prefers-reduced-motion: reduce) { .mic[aria-pressed="true"] { animation:none; } }
+  .pv-destacado { margin:10px 0; padding:12px 14px; border-radius:14px; border:1.5px solid var(--acc); background:color-mix(in srgb, var(--acc) 12%, transparent); }
+  .pv-destacado.ojo { border-color:var(--warn, #C98A1B); background:color-mix(in srgb, var(--warn, #C98A1B) 16%, transparent); }
+  .pv-rotulo { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--acc); }
+  .pv-destacado.ojo .pv-rotulo { color:var(--warn, #C98A1B); }
+  .pv-valor { font-size:20px; font-weight:800; margin-top:2px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .pv-nombre { font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:3px 9px; border-radius:99px; background:var(--acc); color:var(--card); }
+  .pv-porque { margin-top:4px; font-size:13px; color:var(--mut); }
   .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
   .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .ag-cab b { font-size:16px; }
@@ -285,8 +301,12 @@
   <div class="card composer">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
+      <button type="button" id="mic" class="mic hide" aria-label="Hablar" aria-pressed="false" title="Decile a Clarita lo que querés hacer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
       <button class="main" id="enviar" aria-label="Enviar" title="Enviar">Enviar</button>
     </form>
+    <div id="voz-estado" class="mut voz-estado hide" role="status" aria-live="polite"></div>
     <div class="row" style="margin-top:10px;align-items:center">
       <span class="mut" style="white-space:nowrap">Servicio</span>
       <select id="pv"></select>
@@ -530,21 +550,71 @@ $('em-cerrar').onclick = () => {
   $('em-codigo-txt').textContent = ''; $('em-codigo').classList.add('hide'); $('em-generar').classList.remove('hide'); $('em-copiar').textContent = 'Copiar código'; cargarEmergencia();
 };
 
+let CHARLA = [];   // las últimas vueltas con Clarita, para que pueda seguir una aclaración («¿a quién?» → «a pedro»)
+const avisoIA = (d) => d.aviso_ia ? el('div', { class:'aviso amarillo' }, '⚠ ' + d.aviso_ia) : '';
 $('f').onsubmit = async (ev) => {
   ev.preventDefault();
+  detenerVoz();
   const frase = $('frase').value.trim(); if (!frase) return;
   $('enviar').disabled = true;
   try {
-    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null });
-    if (d.tipo === 'resumen') { mostrar([el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
-    else pedirConfirmacion(d);
+    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null, historial: CHARLA });
+    if (d.tipo === 'pregunta') {
+      CHARLA = [...CHARLA, { rol:'yo', texto:frase }, { rol:'clarita', texto:d.texto }].slice(-6);
+      $('frase').value = '';
+      mostrar([el('div', { class:'charla' }, el('div', { class:'rotulo' }, 'Clarita pregunta'), el('div', { class:'pregunta' }, d.texto),
+        el('div', { class:'mut', style:'margin-top:6px' }, ES_VOZ ? 'Tocá el micrófono y contestale.' : 'Escribí la respuesta y enviá.'))]);
+      if (ES_VOZ) $('mic').focus(); else $('frase').focus();
+    } else {
+      CHARLA = [];
+      if (d.tipo === 'resumen') { mostrar([avisoIA(d), el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
+      else pedirConfirmacion(d);
+    }
   } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
   $('enviar').disabled = false;
 };
 
+// ---------- Voz: dictado del navegador (en el iPhone lo hace Safari, no hace falta ninguna clave) ----------
+const Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
+let VOZ = null, ESCUCHANDO = false, ES_VOZ = false;
+function estadoVoz(texto, error) { const n = $('voz-estado'); n.textContent = texto || ''; n.className = (error ? 'err' : 'mut') + ' voz-estado' + (texto ? '' : ' hide'); }
+function detenerVoz() { if (VOZ && ESCUCHANDO) { try { VOZ.stop(); } catch {} } }
+function ponerMic(activo) { ESCUCHANDO = activo; $('mic').setAttribute('aria-pressed', String(activo)); $('mic').setAttribute('aria-label', activo ? 'Dejar de escuchar' : 'Hablar'); }
+function iniciarVoz() {
+  if (!Reconocimiento) return;
+  if (ESCUCHANDO) { detenerVoz(); return; }
+  VOZ = new Reconocimiento();
+  VOZ.lang = 'es-AR'; VOZ.interimResults = true; VOZ.continuous = false; VOZ.maxAlternatives = 1;
+  let final = '', error = '';
+  VOZ.onstart = () => { ponerMic(true); estadoVoz('Te escucho… decime qué querés hacer.'); };
+  VOZ.onresult = (ev) => {
+    let texto = '';
+    for (const r of ev.results) texto += r[0].transcript;
+    final = texto.trim(); $('frase').value = final;
+  };
+  VOZ.onerror = (ev) => {
+    error = ev.error;
+    estadoVoz(ev.error === 'not-allowed' || ev.error === 'service-not-allowed' ? 'No tengo permiso para usar el micrófono. Activalo para este sitio en los ajustes del navegador.'
+      : ev.error === 'no-speech' ? 'No te escuché. Probá de nuevo.' : ev.error === 'aborted' ? '' : 'No pude escucharte (' + ev.error + '). Podés escribir.', ev.error !== 'no-speech' && ev.error !== 'aborted');
+  };
+  VOZ.onend = () => {
+    ponerMic(false);
+    if (final && !error) { ES_VOZ = true; estadoVoz('Entendí: «' + final + '»'); $('f').requestSubmit(); }
+  };
+  ES_VOZ = false;
+  try { VOZ.start(); } catch { estadoVoz('No pude abrir el micrófono. Podés escribir.', true); }
+}
+if (Reconocimiento) { $('mic').classList.remove('hide'); $('mic').onclick = iniciarVoz; }
+
 function pedirConfirmacion(d) {
   const titulo = el('div', { class:'big' }, `Factura C a ${d.cliente} por ${money(d.importe)}`);
-  const det = el('div', { class:'mut' }, `Punto de venta ${d.punto_venta}` + (d.servicio ? ` · ${d.servicio}` : '') + (d.detalle ? ` · ${d.detalle}` : ''));
+  const aparte = ['cliente_ausente'].includes(d.origen_servicio);   // se usó otro del que tenía asignado: que se note más
+  const pvBox = el('div', { class:'pv-destacado' + (aparte ? ' ojo' : '') },
+    el('div', { class:'pv-rotulo' }, 'Se factura por'),
+    el('div', { class:'pv-valor' }, `Punto de venta ${d.punto_venta}`, d.servicio ? el('span', { class:'pv-nombre' }, d.servicio) : ''),
+    d.porque_servicio ? el('div', { class:'pv-porque' }, d.porque_servicio) : '');
+  const det = d.detalle ? el('div', { class:'mut' }, d.detalle) : '';
+  const via = d.interprete === 'ia' ? el('div', { class:'mut' }, 'Interpretado con IA. Revisá cliente e importe antes de confirmar.') : '';
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
   const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
@@ -561,12 +631,14 @@ function pedirConfirmacion(d) {
       mostrar([el('div', { class:'big good' }, `Factura ${r.numero} autorizada`),
         el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
         ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
+        r.aviso_mail ? el('div', { class:'aviso amarillo' }, '✉ ' + r.aviso_mail) : '',
         el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
       $('frase').value = ''; cargarFacturas(); cargarLimites(); cargarAgenda();
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
   };
   no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
-  mostrar([titulo, det, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  mostrar([avisoIA(d), titulo, pvBox, det, via, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  pvBox.scrollIntoView({ behavior:'smooth', block:'center' });   // que el punto de venta quede a la vista, no tapado por el menú
 }
 
 function resumenNodos(d) {
