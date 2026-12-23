@@ -37,6 +37,8 @@ HORAS_SESION = 12
 MINUTOS_INACTIVIDAD = 120
 MAX_FALLOS_ORIGEN = 5
 MAX_FALLOS_TOTAL = 20
+MAX_FALLOS_EMERGENCIA_ORIGEN = 5     # el código de emergencia tiene 120 bits: estos límites son para frenar el ruido, no la fuerza bruta
+MAX_FALLOS_EMERGENCIA_TOTAL = 30
 MAX_FALLOS_TOTP_HORA = 10   # con 6 dígitos hay que ser más estricto: tope de errores en una hora, sumando todos los orígenes
 MINUTOS_ALTA_TOTP = 10
 VENTANA_FALLOS_MIN = 15
@@ -327,6 +329,18 @@ class Acceso:
 
     def cerrar_otras_sesiones(self, token: str | None) -> int:
         return self.db.revocar_sesiones(excepto=_hash(token)) if token else 0
+
+    def emergencia_verificar(self, codigo: str, origen: str) -> None:
+        """Deja pasar solo con el código de emergencia correcto. Los fallos se anotan aparte de los del ingreso."""
+        from clarita import emergencia
+
+        desde = _iso(self.reloj() - timedelta(minutes=VENTANA_FALLOS_MIN))
+        o = "emerg:" + origen
+        if self.db.fallos_emergencia(desde, o) >= MAX_FALLOS_EMERGENCIA_ORIGEN or self.db.fallos_emergencia(desde) >= MAX_FALLOS_EMERGENCIA_TOTAL:
+            raise AuthError("Demasiados intentos fallidos. Esperá unos minutos.", 429)
+        if not emergencia.verificar(self.db, codigo):
+            raise self._fallo(o, "Ese código no es correcto.")
+        self.db.registrar_intento(o, True, _iso(self.reloj()))
 
     def cortar_todo(self) -> tuple[int, int]:
         """Pánico: nadie entra hasta volver a registrar un dispositivo con la clave de alta."""
