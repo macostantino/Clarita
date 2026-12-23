@@ -54,10 +54,16 @@ def emisor_actual(cfg, db) -> Emisor:
 
 
 def elegir_punto_venta(db, cfg, numero: int | None = None, texto: str | None = None, cliente_pv: int | None = None) -> int:
-    """Punto de venta a usar: el indicado, el que nombra la frase (por su alias), el del cliente o el predeterminado.
+    """Punto de venta a usar: el indicado, el que nombra la frase (por su alias), el del cliente o el predeterminado."""
+    return elegir_punto_venta_y_origen(db, cfg, numero, texto, cliente_pv)[0]
 
-    El del cliente solo vale si está en tu ficha para este ambiente (en homologación y producción los números difieren);
-    si no está, se usa el predeterminado en vez de frenar la factura.
+
+def elegir_punto_venta_y_origen(db, cfg, numero: int | None = None, texto: str | None = None, cliente_pv: int | None = None) -> tuple[int, str]:
+    """Igual que elegir_punto_venta, pero dice también por qué salió ese: el que sabe quién factura tiene que poder verlo.
+
+    Origen: «indicado» (te lo pasaron), «frase» (lo nombraste), «cliente» (es el servicio del cliente), «predeterminado»
+    (el de tu ficha), «unico» (no hay otro) o «cliente_ausente» (el cliente tiene uno asignado que no existe en este
+    ambiente —en homologación y producción los números difieren—, y se usó el predeterminado en vez de frenar la factura).
     """
     sembrar(cfg, db)
     pvs = db.puntos_venta(cfg.ambiente)
@@ -68,21 +74,24 @@ def elegir_punto_venta(db, cfg, numero: int | None = None, texto: str | None = N
     if numero is not None:
         if int(numero) not in {p["numero"] for p in pvs}:
             raise FichaError(f"El punto de venta {numero} no está en tu ficha para {cfg.ambiente}.")
-        return int(numero)
+        return int(numero), "indicado"
     if texto:
         t = _norm(texto)
         hallados = [p for p in pvs if p["alias"] and re.search(rf"\b{re.escape(_norm(p['alias']))}\b", t)]
         if len(hallados) > 1:
             raise FichaError("La frase nombra más de un punto de venta; indicá solo uno.")
         if hallados:
-            return hallados[0]["numero"]
-    if cliente_pv and int(cliente_pv) in {p["numero"] for p in pvs}:
-        return int(cliente_pv)
+            return hallados[0]["numero"], "frase"
+    ausente = False
+    if cliente_pv:
+        if int(cliente_pv) in {p["numero"] for p in pvs}:
+            return int(cliente_pv), "cliente"
+        ausente = True
     for p in pvs:
         if p["predeterminado"]:
-            return p["numero"]
+            return p["numero"], "cliente_ausente" if ausente else "predeterminado"
     if len(pvs) == 1:
-        return pvs[0]["numero"]
+        return pvs[0]["numero"], "cliente_ausente" if ausente else "unico"
     raise FichaError("Marcá un punto de venta como predeterminado en tu ficha.")
 
 

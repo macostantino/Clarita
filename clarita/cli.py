@@ -321,6 +321,8 @@ def _ejecutar(args) -> int:
         print(f"PDF: {r.pdf}")
         if r.mail_enviado_a:
             print("Enviada a: " + ", ".join(r.mail_enviado_a))
+        if r.mail_error:
+            print(f"Ojo: la factura salió bien, pero no pude mandar el mail: {r.mail_error}")
         for cod, msg in r.observaciones:
             print(f"Observación ARCA [{cod}]: {msg}")
         return 0

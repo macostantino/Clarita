@@ -57,6 +57,9 @@ Variables de entorno (todas en Vercel; las marcadas con 🔒 como *Sensitive*):
 | `CLARITA_ENROLL_KEY` 🔒 | clave de alta del primer dispositivo (16+ caracteres) |
 | `CRON_SECRET` 🔒 | texto al azar; Vercel lo manda al cron |
 | `RESEND_API_KEY` 🔒 | clave de Resend con permiso solo de envío |
+| `ANTHROPIC_API_KEY` 🔒 | clave de Anthropic para que Clarita entienda frases libres con IA (opcional; sin ella usa reglas simples) |
+| `CLARITA_MODELO` | modelo de IA; por defecto `claude-fable-5-2` (el más capaz) |
+| `CLARITA_IA` | `false` apaga la IA sin sacar la clave |
 | `CLARITA_CUIT`, `CLARITA_RAZON_SOCIAL`, `CLARITA_DOMICILIO` | tus datos (la ficha se edita después desde la página) |
 | `CLARITA_EMAIL_A` | tu mail, donde llegan los códigos |
 | `CLARITA_AMBIENTE` | `homologacion` (por defecto) o `produccion` |
