@@ -1,4 +1,4 @@
-"""Acceso a la versión publicada: passkeys (Face ID, huella o PIN del teléfono) y sesiones.
+"""Acceso a la versión publicada: app autenticadora (Google Authenticator) o passkeys (Face ID), y sesiones.
 
 - No hay contraseñas. Cada dispositivo registra una passkey; la clave privada nunca sale del teléfono.
 - Se exige verificación del usuario (Face ID / huella / PIN): tener el teléfono desbloqueado no alcanza.
@@ -14,6 +14,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
+from clarita import totp
 from webauthn import (
     base64url_to_bytes,
     generate_authentication_options,
@@ -36,6 +37,8 @@ HORAS_SESION = 12
 MINUTOS_INACTIVIDAD = 120
 MAX_FALLOS_ORIGEN = 5
 MAX_FALLOS_TOTAL = 20
+MAX_FALLOS_TOTP_HORA = 10   # con 6 dígitos hay que ser más estricto: tope de errores en una hora, sumando todos los orígenes
+MINUTOS_ALTA_TOTP = 10
 VENTANA_FALLOS_MIN = 15
 USUARIO_ID = b"clarita-emisor-1"
 
@@ -59,9 +62,9 @@ def _hash(token: str) -> str:
 
 
 class Acceso:
-    def __init__(self, db, rp_id: str, origen: str, nombre: str = "Clarita", clave_alta: str = "", reloj=_ahora):
+    def __init__(self, db, rp_id: str, origen: str, nombre: str = "Clarita", clave_alta: str = "", reloj=_ahora, secreto: str = ""):
         self.db, self.rp_id, self.origen, self.nombre = db, rp_id, origen, nombre
-        self.clave_alta, self.reloj = clave_alta, reloj
+        self.clave_alta, self.reloj, self.secreto = clave_alta, reloj, secreto
 
     # ---------- límites ----------
     def _controlar(self, origen: str) -> None:
@@ -97,7 +100,79 @@ class Acceso:
             self.db.revocar_sesiones(_hash(token))
 
     def estado(self, token: str | None) -> dict:
-        return {"autenticado": self.sesion_valida(token), "hay_dispositivos": bool(self.db.credenciales())}
+        return {"autenticado": self.sesion_valida(token), "hay_dispositivos": bool(self.db.credenciales()),
+                "hay_totp": self._totp() is not None}
+
+    # ---------- app autenticadora (Google Authenticator) ----------
+    def _totp(self) -> dict | None:
+        crudo = self.db.sistema_get("totp")
+        if not crudo:
+            return None
+        try:
+            d = json.loads(crudo)
+            return d if isinstance(d, dict) and d.get("s") else None
+        except ValueError:
+            return None
+
+    def _hay_algun_metodo(self) -> bool:
+        return bool(self.db.credenciales()) or self._totp() is not None
+
+    def totp_iniciar_alta(self, token: str | None, clave: str, origen: str) -> dict:
+        """Genera el secreto y el QR. Con un método ya activo exige sesión; si no, la clave de alta."""
+        self._controlar(origen)
+        if self._hay_algun_metodo():
+            if not self.sesion_valida(token):
+                raise self._fallo(origen, "Para cambiar la app autenticadora tenés que haber iniciado sesión.")
+        else:
+            if not self.clave_alta:
+                raise AuthError("Falta configurar CLARITA_ENROLL_KEY en el servidor.", 500)
+            if not secrets.compare_digest(str(clave or ""), self.clave_alta):
+                raise self._fallo(origen, "La clave de alta no es correcta.")
+        secreto = totp.nuevo_secreto()
+        desafio_id = secrets.token_urlsafe(16)
+        ahora = self.reloj()
+        self.db.guardar_desafio(desafio_id, totp.cifrar(secreto, self.secreto), "totp_alta",
+                                _iso(ahora + timedelta(minutes=MINUTOS_ALTA_TOTP)), _iso(ahora))
+        enlace = totp.uri(secreto, "titular", self.nombre)
+        return {"desafio": desafio_id, "secreto": secreto, "uri": enlace, "qr": totp.qr_data_url(enlace)}
+
+    def totp_confirmar_alta(self, token: str | None, desafio_id: str, codigo: str, origen: str, agente: str = "") -> str | None:
+        """Activa la app SOLO si el usuario demuestra que ya la configuró (escribe un código válido)."""
+        self._controlar(origen)
+        cifrado = self.db.ver_desafio(str(desafio_id), "totp_alta", _iso(self.reloj()))
+        if not cifrado:
+            raise self._fallo(origen, "El alta venció. Empezá de nuevo.")
+        primero = not self._hay_algun_metodo()
+        if not primero and not self.sesion_valida(token):
+            raise self._fallo(origen, "Hace falta una sesión iniciada.")
+        secreto = totp.descifrar(cifrado, self.secreto)
+        paso = totp.verificar(secreto, codigo, self.reloj().timestamp()) if secreto else None
+        if paso is None:
+            raise self._fallo(origen, "Ese código no coincide. Revisá la hora del teléfono y probá con el siguiente.")
+        self.db.sistema_set("totp", json.dumps({"s": totp.cifrar(secreto, self.secreto), "paso": paso, "creado": _iso(self.reloj())}))
+        self.db.borrar_desafio(str(desafio_id))
+        self.db.registrar_intento(origen, True, _iso(self.reloj()))
+        return self._crear_sesion(agente) if primero else None
+
+    def totp_login(self, codigo: str, origen: str, agente: str = "") -> str:
+        self._controlar(origen)
+        desde = _iso(self.reloj() - timedelta(minutes=60))
+        if self.db.fallos_recientes(desde) >= MAX_FALLOS_TOTP_HORA:
+            raise AuthError("Demasiados intentos fallidos. Esperá un rato.", 429)
+        d = self._totp()
+        if not d:
+            raise AuthError("Todavía no hay una app autenticadora registrada.", 409)
+        secreto = totp.descifrar(d["s"], self.secreto)
+        ultimo = int(d.get("paso", -1))
+        paso = totp.verificar(secreto, codigo, self.reloj().timestamp(), ultimo) if secreto else None
+        if paso is None:
+            if secreto and totp.ya_usado(secreto, codigo, self.reloj().timestamp(), ultimo):
+                raise AuthError("Ese código ya se usó. Esperá a que la app muestre uno nuevo (cambia cada 30 segundos).", 403)
+            raise self._fallo(origen, "Código incorrecto.")
+        d["paso"] = paso
+        self.db.sistema_set("totp", json.dumps(d))
+        self.db.registrar_intento(origen, True, _iso(self.reloj()))
+        return self._crear_sesion(agente)
 
     # ---------- registro de un dispositivo ----------
     def opciones_registro(self, token: str | None, clave: str, origen: str) -> dict:
@@ -194,8 +269,11 @@ class Acceso:
         return {
             "dispositivos": [{"id": c["id"], "nombre": c["nombre"], "creado": c["creado"]} for c in self.db.credenciales()],
             "sesiones": len(self.db.sesiones(ahora)),
+            "totp": self._totp() is not None,
         }
 
     def cortar_todo(self) -> tuple[int, int]:
         """Pánico: nadie entra hasta volver a registrar un dispositivo con la clave de alta."""
-        return self.db.revocar_sesiones(), self.db.revocar_credenciales()
+        sesiones, creds = self.db.revocar_sesiones(), self.db.revocar_credenciales()
+        creds += self.db.borrar_sistema("totp")
+        return sesiones, creds

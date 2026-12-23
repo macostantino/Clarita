@@ -661,6 +661,15 @@ class DB:
         self.con.commit()
         return fila["desafio"] if fila else None
 
+    def ver_desafio(self, desafio_id: str, tipo: str, ahora: str):
+        """Como usar_desafio pero sin gastarlo: sirve para reintentar un código mal tipeado."""
+        fila = self._ejecutar("SELECT * FROM desafios WHERE id = ? AND tipo = ? AND expira >= ?", (desafio_id, tipo, ahora)).fetchone()
+        return fila["desafio"] if fila else None
+
+    def borrar_desafio(self, desafio_id: str) -> None:
+        self._ejecutar("DELETE FROM desafios WHERE id = ?", (desafio_id,))
+        self.con.commit()
+
     def registrar_intento(self, origen: str, ok: bool, ahora: str) -> None:
         self._ejecutar("INSERT INTO intentos_auth (cuando, origen, ok) VALUES (?, ?, ?)", (ahora, origen, 1 if ok else 0))
         self.con.commit()

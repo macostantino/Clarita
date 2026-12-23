@@ -48,6 +48,9 @@
   .panic { width:100%; margin-top:18px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
   .banner { background:var(--bad); color:#fff; padding:12px 14px; border-radius:12px; margin-bottom:12px; font-weight:600; }
 .secreto { -webkit-text-security: disc; text-security: disc; }
+  .codigo { font-size:26px; letter-spacing:.3em; text-align:center; font-variant-numeric:tabular-nums; }
+  .qr { width:220px; height:220px; background:#fff; padding:8px; border-radius:10px; image-rendering:pixelated; }
+  a.boton { display:inline-block; padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); text-decoration:none; color:inherit; }
 </style>
 </head>
 <body>
@@ -58,17 +61,42 @@
   <section id="login" class="card hide">
     <div class="big">Clarita</div>
     <p class="mut" id="login-txt"></p>
+
+    <div id="login-codigo" class="hide">
+      <label>Código de Google Authenticator (6 dígitos)</label>
+      <input id="login-cod" class="codigo" type="text" name="clarita-codigo" inputmode="numeric" pattern="[0-9]*" maxlength="7"
+             autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456">
+      <p class="row"><button class="main" id="login-cod-entrar" type="button">Entrar</button></p>
+    </div>
+
     <div id="login-alta" class="hide">
       <label>Clave de alta (la que pusiste en el servidor)</label>
       <!-- Texto enmascarado por CSS y no type="password": así iOS no ofrece el llavero de contraseñas ni "contraseña segura"
            y no se superpone al cuadro de Face ID. -->
       <input id="login-clave" type="text" name="clarita-alta" class="secreto" autocomplete="off" autocapitalize="none"
              autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done" data-lpignore="true" data-1p-ignore="true" data-form-type="other">
-      <label>Nombre de este dispositivo</label>
-      <input id="login-nombre" name="clarita-dispositivo" placeholder="ej: iPhone de Marco" autocomplete="off" autocapitalize="words" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
+      <p class="row"><button class="main" id="login-totp-alta" type="button">Usar Google Authenticator</button></p>
+      <details style="margin-top:6px"><summary class="mut">Usar Face ID / huella (passkey) en cambio</summary>
+        <label>Nombre de este dispositivo</label>
+        <input id="login-nombre" name="clarita-dispositivo" placeholder="ej: iPhone de Marco" autocomplete="off" autocapitalize="words" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
+        <p class="row"><button id="login-registrar" type="button">Registrar este dispositivo</button></p>
+      </details>
     </div>
-    <p class="row"><button class="main" id="login-entrar">Entrar con Face ID / huella</button>
-      <button id="login-registrar" class="hide">Registrar este dispositivo</button></p>
+
+    <div id="login-qr" class="hide">
+      <p><b>1.</b> En Google Authenticator tocá <b>+</b> y elegí <b>Escanear un código QR</b> (si estás en otro aparato) o <b>Ingresar clave de configuración</b>.</p>
+      <p class="row" style="align-items:center"><img id="login-qr-img" class="qr" alt="Código QR para Google Authenticator"></p>
+      <p class="mut">Clave de configuración (la podés copiar y pegar en la app):</p>
+      <p><code id="login-qr-sec" style="font-size:17px;letter-spacing:.06em;word-break:break-all"></code></p>
+      <p class="row"><button id="login-qr-copiar" type="button">Copiar clave</button>
+        <a id="login-qr-abrir" class="boton" href="#">Abrir en Google Authenticator</a></p>
+      <p><b>2.</b> Escribí el código de 6 dígitos que te muestra la app para terminar:</p>
+      <input id="login-qr-cod" class="codigo" type="text" name="clarita-codigo-alta" inputmode="numeric" pattern="[0-9]*" maxlength="7"
+             autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456">
+      <p class="row"><button class="ok" id="login-qr-ok" type="button">Confirmar y entrar</button></p>
+    </div>
+
+    <p class="row"><button class="main hide" id="login-entrar" type="button">Entrar con Face ID / huella</button></p>
     <div id="login-msg" class="mut"></div>
   </section>
   <div id="bloqueo" class="banner hide"></div>
@@ -509,16 +537,42 @@ function pantallaIngreso(est) {
   $('login').classList.remove('hide');
   for (const id of ['f', 'chips', 'chip-lim', 'agenda-hoy']) { const n = $(id); if (n) (n.closest('.card') || n).classList.add('hide'); }
   document.querySelector('.tabs').classList.add('hide');
-  $('login-txt').textContent = est.hay_dispositivos
-    ? 'Entrá con Face ID, huella o el PIN de tu teléfono.'
-    : 'Primera vez: registrá este dispositivo con la clave de alta que configuraste en el servidor.';
-  $('login-entrar').classList.toggle('hide', !est.hay_dispositivos);
-  $('login-registrar').classList.toggle('hide', est.hay_dispositivos);
-  $('login-alta').classList.toggle('hide', est.hay_dispositivos);
+  $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
+  const haTotp = !!est.hay_totp, haPass = !!est.hay_dispositivos;
+  $('login-txt').textContent = haTotp ? 'Escribí el código que muestra Google Authenticator.'
+    : haPass ? 'Entrá con Face ID, huella o el PIN de tu teléfono.'
+    : 'Primera vez: elegí cómo vas a entrar. Necesitás la clave de alta que configuraste en el servidor.';
+  $('login-codigo').classList.toggle('hide', !haTotp);
+  $('login-entrar').classList.toggle('hide', !haPass);
+  $('login-alta').classList.toggle('hide', haTotp || haPass);
   const msg = (t, bad) => { $('login-msg').className = bad ? 'err' : 'mut'; $('login-msg').textContent = t; };
   const hacer = (fn) => async () => { msg(''); try { await fn(); location.reload(); } catch (e) { msg(e.name === 'NotAllowedError' ? 'Se canceló la verificación.' : e.message, true); } };
   $('login-entrar').onclick = hacer(entrarConPasskey);
   $('login-registrar').onclick = hacer(() => registrarDispositivo($('login-clave').value, $('login-nombre').value || 'Mi dispositivo'));
+
+  // --- Google Authenticator ---
+  const soloDigitos = (i) => { i.value = i.value.replace(/\D/g, '').slice(0, 6); };
+  const entrarCodigo = hacer(async () => { await api('/api/auth/totp/login', { codigo: $('login-cod').value }); });
+  $('login-cod').oninput = () => { soloDigitos($('login-cod')); if ($('login-cod').value.length === 6) entrarCodigo(); };
+  $('login-cod-entrar').onclick = entrarCodigo;
+  if (haTotp) $('login-cod').focus();
+
+  let desafio = null;
+  $('login-totp-alta').onclick = async () => {
+    msg('');
+    try {
+      const r = await api('/api/auth/totp/alta', { clave: $('login-clave').value });
+      desafio = r.desafio;
+      $('login-qr-img').src = r.qr;
+      $('login-qr-sec').textContent = r.secreto.match(/.{1,4}/g).join(' ');
+      $('login-qr-abrir').href = r.uri;
+      $('login-qr-copiar').onclick = async () => { try { await navigator.clipboard.writeText(r.secreto); msg('Clave copiada.'); } catch { msg('No pude copiarla: seleccionala y copiala a mano.', true); } };
+      $('login-alta').classList.add('hide'); $('login-qr').classList.remove('hide');
+      $('login-txt').textContent = 'Agregá Clarita a Google Authenticator y confirmá con un código.';
+    } catch (e) { msg(e.message, true); }
+  };
+  $('login-qr-cod').oninput = () => soloDigitos($('login-qr-cod'));
+  $('login-qr-ok').onclick = hacer(async () => { await api('/api/auth/totp/confirmar', { desafio, codigo: $('login-qr-cod').value }); });
 }
 async function arrancar() {
   let est = null;
@@ -534,7 +588,7 @@ async function dispositivosPanel() {
     const d = await api('/api/auth/dispositivos');
     const nombre = el('input', { placeholder:'nombre de este dispositivo' });
     box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Dispositivos autorizados'),
-      el('p', { class:'mut' }, `${d.sesiones} sesión(es) abierta(s). Si perdés un teléfono, revocalo acá o con el botón de pánico.`),
+      el('p', { class:'mut' }, `${d.sesiones} sesión(es) abierta(s). Si perdés un teléfono, revocalo acá o con el botón de pánico.` + (d.totp ? ' Acceso con Google Authenticator: activo.' : '')),
       ...d.dispositivos.map(x => el('div', { class:'item' }, el('div', {}, x.nombre, el('div', { class:'mut' }, 'desde ' + x.creado.slice(0, 10))),
         el('button', { type:'button', onclick:async () => { if (confirm('¿Revocar este dispositivo?')) { await api('/api/auth/dispositivos/revocar', { id:x.id }); pintar(); } } }, 'Revocar'))),
       el('label', {}, 'Agregar este dispositivo'), nombre,

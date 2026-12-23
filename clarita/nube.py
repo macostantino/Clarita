@@ -44,5 +44,5 @@ def crear_aplicacion(env=None, sesion=None, db=None):
         wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion, almacen=AlmacenDB(db))
     fact = Facturador(cfg, db, WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion))
     host = urlparse(extra["origen"]).hostname
-    acceso = Acceso(db, rp_id=host, origen=extra["origen"], nombre="Clarita", clave_alta=extra["clave_alta"])
+    acceso = Acceso(db, rp_id=host, origen=extra["origen"], nombre="Clarita", clave_alta=extra["clave_alta"], secreto=extra["secreto"])
     return web.crear_app(cfg, db, fact, kms=firma, acceso=acceso, origen=extra["origen"], cron_secreto=extra["cron_secreto"])
