@@ -1265,3 +1265,200 @@ def test_totp_limita_intentos_y_el_panico_lo_borra(nube):
     assert acceso.estado(None)["hay_totp"] is False
     reloj["t"] += timedelta(hours=2)
     assert acceso.totp_iniciar_alta(None, "k" * 20, "2.2.2.2")["secreto"]
+
+
+# --- apodo del cliente ---
+def test_apodo_busqueda_unicidad_y_borrado(tmp_path):
+    from clarita.db import DB
+
+    db = DB(tmp_path / "a.db")
+    flaco = db.agregar_cliente("Pedro Gómez", 96, 30123456, 5, apodo="  El   Flaco ")
+    assert flaco.apodo == "El Flaco"                                   # limpia los espacios
+    ana = db.agregar_cliente("Ana López", 96, 28111222, 5)
+    assert db.buscar_cliente("el flaco").id == flaco.id and db.buscar_cliente("FLACO").id == flaco.id
+    assert db.buscar_cliente("pedro").id == flaco.id and db.buscar_cliente("ana").id == ana.id   # el nombre sigue andando
+    with pytest.raises(ValueError, match="ya lo usa"):                  # apodo repetido o igual al nombre de otro
+        db.editar_cliente(ana.id, apodo="el flaco")
+    with pytest.raises(ValueError, match="ya lo usa"):
+        db.editar_cliente(ana.id, apodo="Pedro Gómez")
+    assert db.editar_cliente(ana.id, apodo="Anita").apodo == "Anita"
+    assert db.editar_cliente(ana.id, email="a@a.com").apodo == "Anita"   # editar otra cosa no borra el apodo
+    assert db.editar_cliente(ana.id, apodo="").apodo is None            # vacío lo quita
+    with pytest.raises(LookupError):
+        db.buscar_cliente("anita")
+    otro = db.agregar_cliente("Pedro Ruiz", 96, 20111222, 5)             # ahora «pedro» es ambiguo y el mensaje muestra apodos
+    with pytest.raises(LookupError, match="«El Flaco»"):
+        db.buscar_cliente("pedro")
+    assert db.buscar_cliente("el flaco").id == flaco.id and otro.id != flaco.id   # pero el apodo exacto desambigua
+
+
+def test_apodo_migra_una_base_vieja(tmp_path):
+    import sqlite3
+
+    ruta = tmp_path / "vieja.db"
+    con = sqlite3.connect(ruta)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, "
+                "doc_nro INTEGER NOT NULL, condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT '')")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit()
+    con.close()
+    from clarita.db import DB
+
+    db = DB(ruta)
+    assert db.buscar_cliente("viejo").apodo is None
+    assert db.editar_cliente(1, apodo="el viejo").apodo == "el viejo"
+
+
+def test_apodo_en_la_web_y_en_la_frase(web):
+    c, post, f, cfg = web
+    n = post("/api/clientes", {"nombre": "Pedro Gómez", "apodo": "el flaco", "tipo": "dni", "numero": "30123456", "iva": "consumidor_final"}).get_json()
+    assert n["apodo"] == "el flaco"
+    lista = {x["id"]: x["apodo"] for x in c.get("/api/clientes", base_url="http://127.0.0.1:8765").get_json()}
+    assert lista[n["id"]] == "el flaco" and sorted(lista.values()).count("") == len(lista) - 1
+    for frase in ("facturale 5.000 al flaco", "facturale 5.000 a el flaco", "facturale 5000 a flaco"):
+        d = post("/api/decir", {"frase": frase}).get_json()
+        assert d["cliente"] == "Pedro Gómez", frase                      # el pedido muestra el NOMBRE real, no el apodo
+        post("/api/cancelar", {"pedido": d["pedido"]})
+    assert post("/api/clientes", {"nombre": "Otro", "apodo": "Flaco", "tipo": "dni", "numero": "27111222", "iva": "consumidor_final"}).status_code == 400
+    r = post("/api/clientes/apodo", {"id": n["id"], "apodo": ""}).get_json()      # quitarlo
+    assert r["apodo"] == ""
+    assert post("/api/decir", {"frase": "facturale 5.000 al flaco"}).status_code == 400
+    assert post("/api/clientes/apodo", {"id": 999, "apodo": "x"}).status_code == 400
+
+
+# --- varios puntos de venta ---
+def test_varios_puntos_de_venta(web):
+    c, post, f, cfg = web
+    base = {"ambiente": "produccion", "predeterminado": False}
+    for n, alias, cod in ((3, "inmobiliario", "681098"), (4, "profesional", "749009"), (5, "consultoria", "702092"), (6, "", "")):
+        r = post("/api/pv/guardar", {**base, "numero": str(n), "alias": alias, "actividad_codigo": cod})
+        assert r.status_code == 200, r.get_json()
+    prod = [p for p in post("/api/pv/guardar", {**base, "numero": "7", "alias": "otro"}).get_json()["puntos_venta"] if p["ambiente"] == "produccion"]
+    assert [p["numero"] for p in prod] == [3, 4, 5, 6, 7]                       # no pisa los anteriores
+    assert [p["numero"] for p in prod if p["predeterminado"]] == [3]            # solo el primero es el predeterminado
+    r = post("/api/pv/guardar", {**base, "numero": "8", "alias": "inmobiliario"})   # mismo servicio en otro número
+    assert r.status_code == 400 and "punto de venta 3 ya usa" in r.get_json()["error"]
+    again = post("/api/pv/guardar", {**base, "numero": "4", "alias": "profesional", "actividad_codigo": "749009", "actividad_nombre": "Otro nombre"}).get_json()
+    assert [p["actividad_nombre"] for p in again["puntos_venta"] if p["numero"] == 4 and p["ambiente"] == "produccion"] == ["Otro nombre"]
+    assert len([p for p in again["puntos_venta"] if p["ambiente"] == "produccion"]) == 5   # actualizar no duplica
+    hom = post("/api/pv/guardar", {"ambiente": "homologacion", "numero": "3", "alias": "inmobiliario"}).get_json()["puntos_venta"]
+    assert sorted((p["ambiente"], p["numero"]) for p in hom if p["numero"] == 3) == [("homologacion", 3), ("produccion", 3)]   # mismo número en otro ambiente
+    # el servicio elegido en la frase decide el punto de venta
+    d = post("/api/decir", {"frase": "facturale 1.000 a pedro profesional"})
+    # (sin cliente cargado avisa, pero no por el punto de venta)
+    assert "punto de venta" not in (d.get_json().get("error") or "").lower() or d.status_code == 200
+
+
+def test_pagina_pv_limpia_el_formulario_y_permite_editar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "limpiarPV()" in html and "Ya podés cargar otro" in html          # tras guardar queda listo para el siguiente
+    assert "editarPV(p)" in html and "ya está cargado" in html                # editar uno existente, con confirmación al pisar
+
+
+def test_con_google_authenticator_se_pueden_sumar_dispositivos_sin_clave_de_alta(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    a = post("/api/auth/totp/alta", {"clave": "k" * 20}).get_json()
+    assert post("/api/auth/totp/confirmar", {"desafio": a["desafio"], "codigo": totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp()))}).status_code == 200
+    assert f.db.credenciales() == []                       # solo hay Google Authenticator, ninguna passkey
+    # con la sesión abierta: no pide la clave de alta (antes decía "La clave de alta no es correcta")
+    r = post("/api/auth/registro/opciones", {"clave": ""})
+    assert r.status_code == 200 and r.get_json()["desafio"]
+    # sin sesión, ni la clave de alta alcanza para sumar otro dispositivo
+    c.delete_cookie("clarita_sesion", domain="clarita.test")
+    r = post("/api/auth/registro/opciones", {"clave": "k" * 20})
+    assert r.status_code == 403 and "iniciado sesión" in r.get_json()["error"]
+
+
+# --- lista de sesiones por aparato ---
+def test_aparato_a_partir_del_user_agent():
+    from clarita.auth import aparato
+
+    assert aparato("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1") == "iPhone · Safari"
+    assert aparato("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 EdgiOS/131.0 Mobile/15E148 Safari/605.1.15") == "iPhone · Edge"
+    assert aparato("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0") == "Windows · Edge"
+    assert aparato("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36") == "Windows · Chrome"
+    assert aparato("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15") == "Mac · Safari"
+    assert aparato("") == "Aparato desconocido" and aparato(None) == "Aparato desconocido"
+    assert "<" not in aparato("<script>alert(1)</script>")          # nunca devuelve el texto crudo del navegador
+
+
+def test_sesiones_por_aparato_cerrar_una_y_cerrar_las_otras(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    UA_IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+    UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "1.1.1.1")
+    t_iphone = acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "1.1.1.1", UA_IPHONE)
+    reloj["t"] += timedelta(seconds=40)
+    t_pc = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "2.2.2.2", UA_PC)
+    reloj["t"] += timedelta(seconds=40)
+    t_otro = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "3.3.3.3", "curl/8.0")
+
+    d = acceso.dispositivos(t_iphone)
+    assert [(s["aparato"], s["actual"]) for s in d["sesiones"]] == [("Aparato desconocido", False), ("Windows · Edge", False), ("iPhone · Safari", True)]
+    assert all(len(s["ref"]) == 12 and "id" not in s for s in d["sesiones"])         # solo una referencia corta, nunca el identificador entero
+    ref_otro = d["sesiones"][0]["ref"]
+
+    # cerrar una sesión ajena: esa deja de servir y las demás siguen
+    assert acceso.cerrar_sesion(t_iphone, ref_otro) is False
+    assert acceso.sesion_valida(t_otro) is False and acceso.sesion_valida(t_pc) and acceso.sesion_valida(t_iphone)
+    with pytest.raises(Exception, match="ya no existe"):
+        acceso.cerrar_sesion(t_iphone, ref_otro)                                  # repetirlo avisa
+    with pytest.raises(Exception, match="inválida"):
+        acceso.cerrar_sesion(t_iphone, "xyz")                                     # referencias mal formadas, rechazadas
+
+    # cerrar las otras: queda solo la actual
+    assert acceso.cerrar_otras_sesiones(t_iphone) == 1
+    assert acceso.sesion_valida(t_pc) is False and acceso.sesion_valida(t_iphone)
+    assert acceso.cerrar_otras_sesiones(None) == 0                                # sin sesión no cierra nada
+
+    # cerrar la propia avisa que era la actual
+    assert acceso.cerrar_sesion(t_iphone, acceso.dispositivos(t_iphone)["sesiones"][0]["ref"]) is True
+    assert acceso.sesion_valida(t_iphone) is False
+
+
+def test_sesiones_por_la_web_exigen_sesion_y_origen(nube):
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    assert post("/api/auth/sesiones/cerrar", {"ref": "a" * 12}).status_code == 401       # sin sesión no se ve ni se toca nada
+    assert post("/api/auth/sesiones/cerrar-otras", {}).status_code == 401
+    assert c.get("/api/auth/dispositivos", base_url=ORIGEN).status_code == 401
+
+
+def test_nombre_del_aparato_al_entrar_y_al_renombrar(nube):
+    from clarita import totp
+    from clarita.auth import limpiar_nombre
+
+    assert limpiar_nombre("  iPhone   de\tMarco \n") == "iPhone de Marco"
+    assert limpiar_nombre("x" * 100) == "x" * 40 and limpiar_nombre(None) == "" and limpiar_nombre("a\x00b\x1bc") == "abc"
+    c, acceso, f, cfg, reloj = nube
+    UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "1.1.1.1")
+    t1 = acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "1.1.1.1", UA, "iPhone de Marco")
+    reloj["t"] += timedelta(seconds=40)
+    t2 = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "2.2.2.2", "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0 Edg/131.0", "")
+    ses = {s["actual"]: s for s in acceso.dispositivos(t1)["sesiones"]}
+    assert ses[True]["nombre"] == "iPhone de Marco" and ses[True]["aparato"] == "iPhone · Safari"   # el nombre propio y, aparte, lo detectado
+    assert ses[False]["nombre"] == "" and ses[False]["aparato"] == "Windows · Edge"                   # sin nombre: se usa lo detectado
+    # renombrar la de la PC desde el teléfono, y sacarle el nombre
+    ref = ses[False]["ref"]
+    assert acceso.nombrar_sesion(ref, "  PC del estudio ") == "PC del estudio"
+    assert [s["nombre"] for s in acceso.dispositivos(t1)["sesiones"] if not s["actual"]] == ["PC del estudio"]
+    assert acceso.nombrar_sesion(ref, "") == ""
+    with pytest.raises(Exception, match="inválida"):
+        acceso.nombrar_sesion("../../etc", "x")
+    acceso.cerrar_sesion(t1, ref)
+    with pytest.raises(Exception, match="ya no existe"):
+        acceso.nombrar_sesion(ref, "x")                      # una sesión cerrada no se puede renombrar
+    assert acceso.sesion_valida(t2) is False
+
+
+def test_pagina_del_login_pide_el_nombre_antes_del_codigo():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    campo, codigo = html.index('id="login-aparato"'), html.index('id="login-cod"')
+    assert campo < codigo          # el código se envía solo al llegar a 6 dígitos: el nombre tiene que estar antes
+    assert "/api/auth/sesiones/nombre" in html

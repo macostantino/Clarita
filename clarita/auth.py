@@ -57,6 +57,29 @@ def _iso(d: datetime) -> str:
     return d.isoformat(timespec="seconds")
 
 
+REF_SESION = 12   # cuántos caracteres del identificador interno se muestran (alcanzan para distinguir; no sirven para entrar)
+
+
+def aparato(agente: str | None) -> str:
+    """«iPhone · Safari» a partir del User-Agent. Es solo una pista para reconocer la sesión: el navegador lo puede falsear."""
+    ua = agente or ""
+    if not ua:
+        return "Aparato desconocido"
+    so = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
+                              ("Macintosh", "Mac"), ("CrOS", "Chromebook"), ("Linux", "Linux")) if k in ua), None)
+    nav = next((n for k, n in (("EdgiOS", "Edge"), ("EdgA", "Edge"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("FxiOS", "Firefox"),
+                               ("Firefox", "Firefox"), ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), None)
+    if not so and not nav:
+        return "Aparato desconocido"
+    return f"{so or 'Aparato'} · {nav or 'navegador'}"
+
+
+def limpiar_nombre(nombre: str | None) -> str:
+    """El nombre que le ponés a un aparato: una línea de texto corto y sin caracteres de control."""
+    texto = "".join(" " if c.isspace() else c for c in str(nombre or ""))   # tabuladores y saltos de línea cuentan como espacio
+    return " ".join("".join(c for c in texto if c.isprintable()).split())[:40]
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -77,10 +100,11 @@ class Acceso:
         return AuthError(mensaje, codigo)
 
     # ---------- sesiones ----------
-    def _crear_sesion(self, agente: str) -> str:
+    def _crear_sesion(self, agente: str, nombre: str = "") -> str:
         token = secrets.token_urlsafe(32)
         ahora = self.reloj()
-        self.db.crear_sesion(_hash(token), _iso(ahora), _iso(ahora + timedelta(hours=HORAS_SESION)), (agente or "")[:200])
+        self.db.crear_sesion(_hash(token), _iso(ahora), _iso(ahora + timedelta(hours=HORAS_SESION)),
+                              (agente or "")[:200], limpiar_nombre(nombre) or None)
         return token
 
     def sesion_valida(self, token: str | None) -> bool:
@@ -136,7 +160,7 @@ class Acceso:
         enlace = totp.uri(secreto, "titular", self.nombre)
         return {"desafio": desafio_id, "secreto": secreto, "uri": enlace, "qr": totp.qr_data_url(enlace)}
 
-    def totp_confirmar_alta(self, token: str | None, desafio_id: str, codigo: str, origen: str, agente: str = "") -> str | None:
+    def totp_confirmar_alta(self, token: str | None, desafio_id: str, codigo: str, origen: str, agente: str = "", nombre: str = "") -> str | None:
         """Activa la app SOLO si el usuario demuestra que ya la configuró (escribe un código válido)."""
         self._controlar(origen)
         cifrado = self.db.ver_desafio(str(desafio_id), "totp_alta", _iso(self.reloj()))
@@ -152,9 +176,9 @@ class Acceso:
         self.db.sistema_set("totp", json.dumps({"s": totp.cifrar(secreto, self.secreto), "paso": paso, "creado": _iso(self.reloj())}))
         self.db.borrar_desafio(str(desafio_id))
         self.db.registrar_intento(origen, True, _iso(self.reloj()))
-        return self._crear_sesion(agente) if primero else None
+        return self._crear_sesion(agente, nombre) if primero else None
 
-    def totp_login(self, codigo: str, origen: str, agente: str = "") -> str:
+    def totp_login(self, codigo: str, origen: str, agente: str = "", nombre: str = "") -> str:
         self._controlar(origen)
         desde = _iso(self.reloj() - timedelta(minutes=60))
         if self.db.fallos_recientes(desde) >= MAX_FALLOS_TOTP_HORA:
@@ -172,13 +196,12 @@ class Acceso:
         d["paso"] = paso
         self.db.sistema_set("totp", json.dumps(d))
         self.db.registrar_intento(origen, True, _iso(self.reloj()))
-        return self._crear_sesion(agente)
+        return self._crear_sesion(agente, nombre)
 
     # ---------- registro de un dispositivo ----------
     def opciones_registro(self, token: str | None, clave: str, origen: str) -> dict:
         self._controlar(origen)
-        hay = bool(self.db.credenciales())
-        if hay:
+        if self._hay_algun_metodo():   # con passkeys O con Google Authenticator ya activo: hace falta tener sesión
             if not self.sesion_valida(token):
                 raise self._fallo(origen, "Para agregar otro dispositivo tenés que haber iniciado sesión.")
         else:
@@ -264,13 +287,46 @@ class Acceso:
         return {"desafio": desafio_id, "opciones": json.loads(options_to_json(opciones))}
 
     # ---------- dispositivos y sesiones ----------
-    def dispositivos(self) -> dict:
-        ahora = _iso(self.reloj())
+    def dispositivos(self, token: str | None = None) -> dict:
+        ahora = self.reloj()
+        actual = _hash(token) if token else None
+        inactiva = _iso(ahora - timedelta(minutes=MINUTOS_INACTIVIDAD))
+        sesiones = [
+            {"ref": s["id"][:REF_SESION], "aparato": aparato(s["agente"]), "nombre": s["nombre"] or "", "creado": s["creado"], "ultimo": s["ultimo"],
+             "actual": s["id"] == actual}
+            for s in reversed(self.db.sesiones(_iso(ahora))) if s["ultimo"] >= inactiva   # las inactivas ya no sirven
+        ]
         return {
             "dispositivos": [{"id": c["id"], "nombre": c["nombre"], "creado": c["creado"]} for c in self.db.credenciales()],
-            "sesiones": len(self.db.sesiones(ahora)),
+            "sesiones": sesiones,
             "totp": self._totp() is not None,
         }
+
+    def cerrar_sesion(self, token: str | None, ref: str) -> bool:
+        """Cierra UNA sesión por su referencia corta. Devuelve True si era la actual."""
+        ref = str(ref or "")
+        if len(ref) != REF_SESION or not all(c in "0123456789abcdef" for c in ref):
+            raise AuthError("Sesión inválida.", 400)
+        coinciden = [s["id"] for s in self.db.sesiones(_iso(self.reloj())) if s["id"].startswith(ref)]
+        if len(coinciden) != 1:
+            raise AuthError("Esa sesión ya no existe.", 404)
+        self.db.revocar_sesiones(coinciden[0])
+        return bool(token) and coinciden[0] == _hash(token)
+
+    def nombrar_sesion(self, ref: str, nombre: str) -> str:
+        """Le pone (o le saca, si queda vacío) un nombre a una sesión abierta, por su referencia corta."""
+        ref = str(ref or "")
+        if len(ref) != REF_SESION or not all(c in "0123456789abcdef" for c in ref):
+            raise AuthError("Sesión inválida.", 400)
+        coinciden = [s["id"] for s in self.db.sesiones(_iso(self.reloj())) if s["id"].startswith(ref)]
+        if len(coinciden) != 1:
+            raise AuthError("Esa sesión ya no existe.", 404)
+        nombre = limpiar_nombre(nombre)
+        self.db.nombrar_sesion(coinciden[0], nombre)
+        return nombre
+
+    def cerrar_otras_sesiones(self, token: str | None) -> int:
+        return self.db.revocar_sesiones(excepto=_hash(token)) if token else 0
 
     def cortar_todo(self) -> tuple[int, int]:
         """Pánico: nadie entra hasta volver a registrar un dispositivo con la clave de alta."""

@@ -262,14 +262,16 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         @_auth
         def auth_totp_confirmar():
             d = request.json or {}
-            tok = acceso.totp_confirmar_alta(cookie(), str(d["desafio"]), str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", ""))
+            tok = acceso.totp_confirmar_alta(cookie(), str(d["desafio"]), str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", ""),
+                                             str(d.get("nombre", "")))
             return _respuesta_sesion(tok) if tok else jsonify({"ok": True})
 
         @app.post("/api/auth/totp/login")
         @_auth
         def auth_totp_login():
             d = request.json or {}
-            return _respuesta_sesion(acceso.totp_login(str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", "")))
+            return _respuesta_sesion(acceso.totp_login(str(d.get("codigo", "")), de_donde(), request.headers.get("User-Agent", ""),
+                                                      str(d.get("nombre", ""))))
 
         @app.post("/api/auth/salir")
         @_auth
@@ -282,14 +284,39 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         @app.get("/api/auth/dispositivos")
         @_auth
         def auth_dispositivos():
-            return jsonify(acceso.dispositivos())
+            return jsonify(acceso.dispositivos(cookie()))
+
+        @app.post("/api/auth/sesiones/cerrar")
+        @_auth
+        def auth_cerrar_sesion():
+            era_la_actual = acceso.cerrar_sesion(cookie(), str((request.json or {}).get("ref", "")))
+            db.auditar("sesion_cerrada", "la actual" if era_la_actual else "otra")
+            r = jsonify({"actual": era_la_actual, **({} if era_la_actual else acceso.dispositivos(cookie()))})
+            if era_la_actual:
+                r.delete_cookie(COOKIE, path="/")
+            return r
+
+        @app.post("/api/auth/sesiones/nombre")
+        @_auth
+        def auth_nombrar_sesion():
+            d = request.json or {}
+            nombre = acceso.nombrar_sesion(str(d.get("ref", "")), str(d.get("nombre", "")))
+            db.auditar("sesion_renombrada", nombre or "(sin nombre)")
+            return jsonify(acceso.dispositivos(cookie()))
+
+        @app.post("/api/auth/sesiones/cerrar-otras")
+        @_auth
+        def auth_cerrar_otras():
+            n = acceso.cerrar_otras_sesiones(cookie())
+            db.auditar("sesiones_cerradas", f"{n} (todas menos la actual)")
+            return jsonify({"cerradas": n, **acceso.dispositivos(cookie())})
 
         @app.post("/api/auth/dispositivos/revocar")
         @_auth
         def auth_revocar():
             n = acceso.db.revocar_credenciales(str((request.json or {}).get("id", "")))
             db.auditar("dispositivo_revocado", str((request.json or {}).get("id", ""))[:20])
-            return jsonify({"revocados": n, **acceso.dispositivos()})
+            return jsonify({"revocados": n, **acceso.dispositivos(cookie())})
 
         @app.get("/api/cron/agenda")
         def cron_agenda():
@@ -492,8 +519,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         if alias and not re.fullmatch(r"[a-záéíóúüñ0-9 ]{2,30}", alias):
             raise ValueError("El nombre del servicio usa letras y números (2 a 30 caracteres).")
         ficha.sembrar(cfg, db)
-        if alias and any(p["alias"] == alias and p["numero"] != numero for p in db.puntos_venta(amb)):
-            raise ValueError(f"Ya hay otro punto de venta de {amb} con el servicio «{alias}».")
+        repetido = next((p for p in db.puntos_venta(amb) if alias and p["alias"] == alias and p["numero"] != numero), None)
+        if repetido:
+            raise ValueError(f"El punto de venta {repetido['numero']} ya usa el nombre de servicio «{alias}». Cada servicio necesita un nombre distinto "
+                             f"(así Clarita sabe cuál usar cuando decís «a pedro {alias}»). Cambiá el nombre o editá el {repetido['numero']}.")
         db.guardar_punto_venta(numero, amb, codigo or None, nombre or None, alias or None, bool(d.get("predeterminado")))
         db.auditar("punto_venta_guardado", f"{amb} {numero} {alias}")
         return _ficha_json(cfg, db)
@@ -587,6 +616,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 else f"{tablas.TIPOS_DOC_NOMBRE.get(c.doc_tipo, c.doc_tipo)} {c.doc_nro}",
                 "iva": tablas.CONDICION_POR_CODIGO.get(c.condicion_iva, str(c.condicion_iva)),
                 "email": c.email or "",
+                "apodo": c.apodo or "",
             }
             for c in db.clientes()
         ]
@@ -602,8 +632,19 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         iva, _ = tablas.condicion(str(d.get("iva", "")))
         email = str(d.get("email", "")).strip() or None
         dom = str(d.get("domicilio", "")).strip() or None
-        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom)
-        return {"id": c.id, "nombre": c.nombre}
+        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")))
+        return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
+
+    @app.post("/api/clientes/apodo")
+    @api
+    def cliente_apodo():
+        d = request.json or {}
+        try:
+            cid = int(d.get("id"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Falta elegir el cliente.") from exc
+        c = db.editar_cliente(cid, apodo=str(d.get("apodo", "")))
+        return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
 
     @app.post("/api/resumen")
     @api

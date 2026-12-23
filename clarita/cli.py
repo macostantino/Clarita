@@ -55,7 +55,8 @@ def _mostrar_cliente(c) -> str:
     tipo = tablas.TIPOS_DOC_NOMBRE.get(c.doc_tipo, c.doc_tipo)
     doc = "sin documento" if c.doc_tipo == 99 else f"{tipo} {c.doc_nro}"
     iva = tablas.CONDICION_POR_CODIGO.get(c.condicion_iva, c.condicion_iva)
-    return f"#{c.id:<3} {c.nombre:<30} {doc:<18} {iva:<28} {c.email or ''}"
+    apodo = f"«{c.apodo}»" if c.apodo else ""
+    return f"#{c.id:<3} {c.nombre:<30} {apodo:<14} {doc:<18} {iva:<28} {c.email or ''}"
 
 
 def construir_parser() -> argparse.ArgumentParser:
@@ -86,6 +87,7 @@ def construir_parser() -> argparse.ArgumentParser:
         p.add_argument("--iva", required=(nombre == "agregar"), help=", ".join(tablas.CONDICIONES_IVA))
         p.add_argument("--email")
         p.add_argument("--domicilio")
+        p.add_argument("--apodo", help="cómo lo nombrás al pedir facturas (en editar, vacío lo borra)")
     csub.add_parser("listar")
     b = csub.add_parser("borrar")
     b.add_argument("id", type=int)
@@ -179,10 +181,10 @@ def _ejecutar(args) -> int:
         elif args.accion == "agregar":
             tipo, nro = _documento(args)
             iva, _ = tablas.condicion(args.iva)
-            c = db.agregar_cliente(args.nombre, tipo, nro, iva, args.email, args.domicilio)
+            c = db.agregar_cliente(args.nombre, tipo, nro, iva, args.email, args.domicilio, args.apodo)
             print("Cliente guardado:\n" + _mostrar_cliente(c))
         elif args.accion == "editar":
-            campos = {"nombre": args.nombre, "email": args.email, "domicilio": args.domicilio}
+            campos = {"nombre": args.nombre, "email": args.email, "domicilio": args.domicilio, "apodo": args.apodo}
             if args.cuit or args.cuil or args.dni or args.sin_doc:
                 campos["doc_tipo"], campos["doc_nro"] = _documento(args)
             if args.iva:

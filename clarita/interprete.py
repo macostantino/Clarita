@@ -85,7 +85,7 @@ def interpretar(frase: str, hoy: date | None = None) -> Accion:
     if re.search(r"\b(cuanto|resumen|total|facturado|factur(e|amos))\b", t) and not re.match(r"\s*(factur\w*le|facturame|emiti)", t):
         desde, hasta = _periodo(t, hoy)
         sin_fechas = re.sub(r"del?\s+\d{1,2}[/-]\d{1,2}\S*\s+al?\s+\d{1,2}[/-]\d{1,2}\S*", " ", t)
-        c = re.search(r"\b(?:a|de|para|con)\s+(?!(?:el|la|los|las|este|esta|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|hoy|\d)\b)([a-z][a-z .&'-]*?)(?=\s+(?:en|del?|este|esta|el|hoy|\d)\b|$)", sin_fechas)
+        c = re.search(r"\b(?:a|al|de|para|con)\s+(?!(?:el|la|los|las|este|esta|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|hoy|\d)\b)([a-z][a-z .&'-]*?)(?=\s+(?:en|del?|este|esta|el|hoy|\d)\b|$)", sin_fechas)
         return Accion("resumen", cliente=c.group(1).strip() if c else None, desde=desde, hasta=hasta)
 
     if re.search(r"\b(factur\w*|emit\w*|hac\w* una factura)\b", t):
@@ -97,7 +97,7 @@ def interpretar(frase: str, hoy: date | None = None) -> Accion:
         if monto <= 0:
             raise ValueError("El monto tiene que ser mayor a cero.")
         resto = (t[: m.start()] + " " + t[m.end():]).strip()
-        c = re.search(r"\b(?:a|para)\s+(.+?)(?:\s+(?:por|en concepto de|detalle:?)\s+(.+))?$", resto)
+        c = re.search(r"\b(?:a|al|para)\s+(.+?)(?:\s+(?:por|en concepto de|detalle:?)\s+(.+))?$", resto)   # «al flaco» = a + el
         if not c or not c.group(1).strip():
             raise ValueError("No encontré a quién facturarle. Ejemplo: facturale 50.000 a pedro.")
         detalle = None
@@ -106,6 +106,7 @@ def interpretar(frase: str, hoy: date | None = None) -> Accion:
             orig = re.search(r"(?:por|en concepto de|detalle:?)\s+(.+)$", frase, re.IGNORECASE)
             detalle = (orig.group(1) if orig else c.group(2)).strip()
         cliente = re.sub(r"(\s+(?:de|del|por|con|el|la|un|una))+$", "", c.group(1).strip())
+        cliente = re.sub(r"^(?:el|la|los|las)\s+", "", cliente)   # «a la bruja» busca «bruja»
         return Accion("facturar", cliente=cliente, monto=monto, detalle=detalle)
 
     raise ValueError("No entendí. Probá: «facturale 50.000 a pedro» o «cuánto facturé en noviembre».")

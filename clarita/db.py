@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     condicion_iva INTEGER NOT NULL,
     email TEXT,
     domicilio TEXT,
+    apodo TEXT,
     creado TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -90,6 +91,7 @@ CREATE TABLE IF NOT EXISTS sesiones (
     ultimo TEXT NOT NULL,
     expira TEXT NOT NULL,
     agente TEXT,
+    nombre TEXT,
     revocada INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS desafios (
@@ -144,6 +146,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     condicion_iva INTEGER NOT NULL,
     email TEXT,
     domicilio TEXT,
+    apodo TEXT,
     creado TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -216,6 +219,7 @@ CREATE TABLE IF NOT EXISTS sesiones (
     ultimo TEXT NOT NULL,
     expira TEXT NOT NULL,
     agente TEXT,
+    nombre TEXT,
     revocada INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS desafios (
@@ -283,11 +287,21 @@ class Cliente:
     condicion_iva: int
     email: str | None
     domicilio: str | None
+    apodo: str | None = None
 
 
 def _normalizar(texto: str) -> str:
     t = unicodedata.normalize("NFKD", texto)
     return "".join(c for c in t if not unicodedata.combining(c)).lower().strip()
+
+
+def _clave_apodo(texto: str) -> str:
+    """«El Flaco», «el flaco» y «flaco» son el mismo apodo: al hablar se dice «al flaco» o «a el flaco»."""
+    t = _normalizar(" ".join(texto.split()))
+    for art in ("el ", "la ", "los ", "las "):
+        if t.startswith(art):
+            return t[len(art):]
+    return t
 
 
 def es_url_postgres(destino) -> bool:
@@ -321,6 +335,8 @@ class DB:
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS agenda_id INTEGER")
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS pdf_datos BYTEA")
             self._ejecutar("ALTER TABLE emisores ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT ''")
+            self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS apodo TEXT")
+            self._ejecutar("ALTER TABLE sesiones ADD COLUMN IF NOT EXISTS nombre TEXT")
         else:
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(pedidos)")]
             if "punto_venta" not in cols:
@@ -333,6 +349,12 @@ class DB:
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(emisores)")]
             if "categoria" not in cols:
                 self.con.execute("ALTER TABLE emisores ADD COLUMN categoria TEXT NOT NULL DEFAULT ''")
+            cols = [f["name"] for f in self.con.execute("PRAGMA table_info(clientes)")]
+            if "apodo" not in cols:
+                self.con.execute("ALTER TABLE clientes ADD COLUMN apodo TEXT")
+            cols = [f["name"] for f in self.con.execute("PRAGMA table_info(sesiones)")]
+            if "nombre" not in cols:
+                self.con.execute("ALTER TABLE sesiones ADD COLUMN nombre TEXT")
         self.con.commit()
 
     def _sql(self, sql: str) -> str:
@@ -359,20 +381,35 @@ class DB:
         self.con.close()
 
     # --- clientes ---
-    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None) -> Cliente:
+    def _apodo_libre(self, apodo: str | None, cliente_id: int | None = None) -> str | None:
+        """Limpia el apodo y verifica que no se confunda con el apodo o el nombre de OTRO cliente."""
+        apodo = " ".join((apodo or "").split())[:40]
+        if not apodo:
+            return None
+        q = _clave_apodo(apodo)
+        for c in self.clientes():
+            if c.id != cliente_id and q in {_clave_apodo(c.nombre), _clave_apodo(c.apodo or "")}:
+                raise ValueError(f"El apodo «{apodo}» ya lo usa {c.nombre}. Elegí otro.")
+        return apodo
+
+    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None, apodo=None) -> Cliente:
+        apodo = self._apodo_libre(apodo)
         nuevo = self._insertar(
-            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio),
+            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio, apodo) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio, apodo),
         )
         return self.cliente(nuevo)
 
     def editar_cliente(self, cliente_id: int, **campos) -> Cliente:
+        self.cliente(cliente_id)  # avisa si no existe
         permitidos = {"nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio"}
-        campos = {k: v for k, v in campos.items() if k in permitidos and v is not None}
-        if campos:
-            sets = ", ".join(f"{k} = ?" for k in campos)
-            self._ejecutar(f"UPDATE clientes SET {sets} WHERE id = ?", (*campos.values(), cliente_id))
+        nuevos = {k: v for k, v in campos.items() if k in permitidos and v is not None}
+        if campos.get("apodo") is not None:   # "" borra el apodo; None significa "no tocar"
+            nuevos["apodo"] = self._apodo_libre(campos["apodo"], cliente_id)
+        if nuevos:
+            sets = ", ".join(f"{k} = ?" for k in nuevos)
+            self._ejecutar(f"UPDATE clientes SET {sets} WHERE id = ?", (*nuevos.values(), cliente_id))
             self.con.commit()
         return self.cliente(cliente_id)
 
@@ -392,7 +429,7 @@ class DB:
         return [_cliente(f) for f in self._ejecutar("SELECT * FROM clientes ORDER BY nombre").fetchall()]
 
     def buscar_cliente(self, texto: str) -> Cliente:
-        """Busca por id, documento o nombre (sin importar mayúsculas ni acentos)."""
+        """Busca por id, documento, apodo o nombre (sin importar mayúsculas ni acentos)."""
         texto = texto.strip()
         if texto.startswith("#") and texto[1:].isdigit():
             return self.cliente(int(texto[1:]))
@@ -403,15 +440,18 @@ class DB:
             if len(por_doc) == 1:
                 return por_doc[0]
         q = _normalizar(texto)
+        por_apodo = [c for c in todos if c.apodo and _clave_apodo(c.apodo) == _clave_apodo(texto)]   # el apodo exacto manda
+        if len(por_apodo) == 1:
+            return por_apodo[0]
         exactos = [c for c in todos if _normalizar(c.nombre) == q]
         if len(exactos) == 1:
             return exactos[0]
-        parciales = [c for c in todos if all(p in _normalizar(c.nombre) for p in q.split())]
+        parciales = [c for c in todos if all(p in _normalizar(f"{c.nombre} {c.apodo or ''}") for p in q.split())]
         if len(parciales) == 1:
             return parciales[0]
         if not parciales:
             raise LookupError(f"No encontré ningún cliente que coincida con '{texto}'.")
-        nombres = "; ".join(f"#{c.id} {c.nombre}" for c in parciales)
+        nombres = "; ".join(f"#{c.id} {c.nombre}" + (f" («{c.apodo}»)" if c.apodo else "") for c in parciales)
         raise LookupError(f"Hay varios clientes que coinciden con '{texto}': {nombres}. Usá #id.")
 
     # --- pedidos de factura (con confirmación por código) ---
@@ -628,9 +668,13 @@ class DB:
         self.con.commit()
         return cur.rowcount
 
-    def crear_sesion(self, sesion_id: str, ahora: str, expira: str, agente: str) -> None:
-        self._ejecutar("INSERT INTO sesiones (id, creado, ultimo, expira, agente) VALUES (?, ?, ?, ?, ?)",
-                       (sesion_id, ahora, ahora, expira, agente))
+    def crear_sesion(self, sesion_id: str, ahora: str, expira: str, agente: str, nombre: str | None = None) -> None:
+        self._ejecutar("INSERT INTO sesiones (id, creado, ultimo, expira, agente, nombre) VALUES (?, ?, ?, ?, ?, ?)",
+                       (sesion_id, ahora, ahora, expira, agente, nombre or None))
+        self.con.commit()
+
+    def nombrar_sesion(self, sesion_id: str, nombre: str | None) -> None:
+        self._ejecutar("UPDATE sesiones SET nombre = ? WHERE id = ?", (nombre or None, sesion_id))
         self.con.commit()
 
     def sesion(self, sesion_id: str):
@@ -643,9 +687,13 @@ class DB:
     def sesiones(self, ahora: str) -> list:
         return list(self._ejecutar("SELECT * FROM sesiones WHERE revocada = 0 AND expira > ? ORDER BY creado", (ahora,)))
 
-    def revocar_sesiones(self, sesion_id: str | None = None) -> int:
-        cur = (self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id = ?", (sesion_id,))
-               if sesion_id else self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0"))
+    def revocar_sesiones(self, sesion_id: str | None = None, excepto: str | None = None) -> int:
+        if sesion_id:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id = ?", (sesion_id,))
+        elif excepto:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id <> ?", (excepto,))
+        else:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0")
         self.con.commit()
         return cur.rowcount
 
@@ -745,10 +793,11 @@ def _cliente(fila) -> Cliente:
         condicion_iva=fila["condicion_iva"],
         email=fila["email"],
         domicilio=fila["domicilio"],
+        apodo=fila["apodo"],
     )
 
 
-_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio")
+_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio", "apodo")
 _COLS_FACTURA = (
     "id", "cliente_id", "ambiente", "fecha", "punto_venta", "tipo_cbte", "numero",
     "importe", "concepto", "descripcion", "cae", "cae_vto", "pdf",

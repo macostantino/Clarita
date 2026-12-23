@@ -63,6 +63,8 @@
     <p class="mut" id="login-txt"></p>
 
     <div id="login-codigo" class="hide">
+      <label>Nombre de este aparato (opcional)</label>
+      <input id="login-aparato" name="clarita-aparato" maxlength="40" placeholder="ej: iPhone de Marco · PC del estudio" autocomplete="off" autocapitalize="words" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
       <label>Código de Google Authenticator (6 dígitos)</label>
       <input id="login-cod" class="codigo" type="text" name="clarita-codigo" inputmode="numeric" pattern="[0-9]*" maxlength="7"
              autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456">
@@ -90,6 +92,8 @@
       <p><code id="login-qr-sec" style="font-size:17px;letter-spacing:.06em;word-break:break-all"></code></p>
       <p class="row"><button id="login-qr-copiar" type="button">Copiar clave</button>
         <a id="login-qr-abrir" class="boton" href="#">Abrir en Google Authenticator</a></p>
+      <label>Nombre de este aparato (opcional)</label>
+      <input id="login-aparato2" name="clarita-aparato" maxlength="40" placeholder="ej: iPhone de Marco · PC del estudio" autocomplete="off" autocapitalize="words" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
       <p><b>2.</b> Escribí el código de 6 dígitos que te muestra la app para terminar:</p>
       <input id="login-qr-cod" class="codigo" type="text" name="clarita-codigo-alta" inputmode="numeric" pattern="[0-9]*" maxlength="7"
              autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456">
@@ -143,6 +147,7 @@
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Agregar cliente</strong>
     <label>Nombre o razón social</label><input id="c-nombre">
+    <label>Apodo (opcional)</label><input id="c-apodo" placeholder="ej: el flaco — para decir «facturale 50.000 al flaco»" autocomplete="off">
     <div class="grid">
       <div><label>Documento</label>
         <select id="c-tipo"><option value="dni">DNI</option><option value="cuit">CUIT</option><option value="cuil">CUIL</option><option value="sin_doc">Sin documento</option></select></div>
@@ -312,8 +317,13 @@ async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
-      el('div', {}, el('div', {}, c.nombre), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
-      el('div', { class:'mut' }, '#' + c.id))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
+      el('div', {}, el('div', {}, c.nombre, c.apodo ? el('span', { class:'mut' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
+      el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut' }, '#' + c.id),
+        el('button', { type:'button', onclick:async () => {
+          const nuevo = prompt(`Apodo para ${c.nombre}\n(así lo nombrás al pedir una factura; vacío lo quita)`, c.apodo || '');
+          if (nuevo === null) return;
+          try { await api('/api/clientes/apodo', { id:c.id, apodo:nuevo }); cargarClientes(); } catch (e) { alert(e.message); }
+        } }, c.apodo ? 'Cambiar apodo' : 'Apodo')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
@@ -356,7 +366,7 @@ async function pintarAgenda(a) {
         el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
         el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
   }
-  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.nombre)));
+  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
   const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
   const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
@@ -444,7 +454,16 @@ async function cargarLimites() {
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+let PVS = [];
+function limpiarPV() { for (const i of ['pv-num', 'pv-alias', 'pv-cod', 'pv-nom']) $(i).value = ''; $('pv-def').checked = false; }
+function editarPV(p) {
+  $('pv-num').value = p.numero; $('pv-amb').value = p.ambiente; $('pv-alias').value = p.alias || '';
+  $('pv-cod').value = p.actividad_codigo || ''; $('pv-nom').value = p.actividad_nombre || ''; $('pv-def').checked = !!p.predeterminado;
+  $('pv-msg').className = 'mut'; $('pv-msg').textContent = `Editando el punto de venta ${p.numero}. Guardá para aplicar los cambios.`;
+  $('pv-num').scrollIntoView({ behavior:'smooth', block:'center' });
+}
 function pintarFicha(f) {
+  PVS = f.puntos_venta;
   $('fi-cuit').value = f.cuit; $('fi-razon').value = f.razon_social; $('fi-dom').value = f.domicilio;
   $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-cat').value = f.categoria || ''; $('fi-inicio').value = f.inicio_actividades;
   const nodos = [];
@@ -458,19 +477,25 @@ function pintarFicha(f) {
       nodos.push(el('div', { class:'item' },
         el('div', {}, el('div', {}, `PV ${p.numero} · ${p.alias || 'sin nombre'}`, pre),
           el('div', { class:'mut' }, `${p.actividad_codigo} ${p.actividad_nombre}`.trim() || 'sin actividad')),
-        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar')));
+        el('div', { class:'row' }, el('button', { type:'button', onclick:() => editarPV(p) }, 'Editar'),
+        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar'))));
     }
   }
   $('pv-lista').replaceChildren(...(nodos.length ? nodos : [el('div', { class:'mut' }, 'Todavía no cargaste puntos de venta.')]));
 }
 async function refrescarMeta() { META = await api('/api/meta'); llenarServicios(); }
-async function guardarPV(d) {
+async function guardarPV(d, desdeFormulario = false) {
   const m = $('pv-msg'); m.className = 'mut'; m.textContent = '';
-  try { pintarFicha(await api('/api/pv/guardar', d)); m.className = 'good'; m.textContent = 'Guardado.'; refrescarMeta(); }
-  catch (e) { m.className = 'err'; m.textContent = e.message; }
+  const existe = PVS.some(p => String(p.numero) === String(parseInt(d.numero, 10)) && p.ambiente === d.ambiente);
+  if (desdeFormulario && existe && !confirm(`El punto de venta ${parseInt(d.numero, 10)} ya está cargado en ${d.ambiente === 'produccion' ? 'producción' : 'homologación'}. ¿Querés actualizarlo con estos datos?\n\n(Para agregar OTRO, cancelá y cambiá el número.)`)) return;
+  try {
+    pintarFicha(await api('/api/pv/guardar', d)); refrescarMeta();
+    m.className = 'good'; m.textContent = desdeFormulario ? (existe ? `Punto de venta ${parseInt(d.numero, 10)} actualizado.` : `Punto de venta ${parseInt(d.numero, 10)} agregado. Ya podés cargar otro.`) : 'Guardado.';
+    if (desdeFormulario) limpiarPV();
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
 }
 $('pv-guardar').onclick = async () => {
-  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked });
+  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked }, true);
 };
 $('fi-guardar').onclick = async () => {
   const m = $('fi-msg'); m.className = 'mut'; m.textContent = '';
@@ -484,9 +509,9 @@ $('fi-guardar').onclick = async () => {
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
   try {
-    const d = await api('/api/clientes', { nombre:$('c-nombre').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
+    const d = await api('/api/clientes', { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
     m.className = 'good'; m.textContent = `Guardado: ${d.nombre}`;
-    for (const i of ['c-nombre', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+    for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
     cargarClientes();
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
@@ -552,7 +577,10 @@ function pantallaIngreso(est) {
 
   // --- Google Authenticator ---
   const soloDigitos = (i) => { i.value = i.value.replace(/\D/g, '').slice(0, 6); };
-  const entrarCodigo = hacer(async () => { await api('/api/auth/totp/login', { codigo: $('login-cod').value }); });
+  // el nombre del aparato se recuerda en este navegador (no es un secreto) para no escribirlo cada vez
+  const nombreAparato = (id) => { const v = $(id).value.trim(); try { localStorage.setItem('clarita_aparato', v); } catch {} return v; };
+  for (const id of ['login-aparato', 'login-aparato2']) { try { $(id).value = localStorage.getItem('clarita_aparato') || ''; } catch {} }
+  const entrarCodigo = hacer(async () => { await api('/api/auth/totp/login', { codigo: $('login-cod').value, nombre: nombreAparato('login-aparato') }); });
   $('login-cod').oninput = () => { soloDigitos($('login-cod')); if ($('login-cod').value.length === 6) entrarCodigo(); };
   $('login-cod-entrar').onclick = entrarCodigo;
   if (haTotp) $('login-cod').focus();
@@ -572,7 +600,7 @@ function pantallaIngreso(est) {
     } catch (e) { msg(e.message, true); }
   };
   $('login-qr-cod').oninput = () => soloDigitos($('login-qr-cod'));
-  $('login-qr-ok').onclick = hacer(async () => { await api('/api/auth/totp/confirmar', { desafio, codigo: $('login-qr-cod').value }); });
+  $('login-qr-ok').onclick = hacer(async () => { await api('/api/auth/totp/confirmar', { desafio, codigo: $('login-qr-cod').value, nombre: nombreAparato('login-aparato2') }); });
 }
 async function arrancar() {
   let est = null;
@@ -582,17 +610,43 @@ async function arrancar() {
   await iniciar();
 }
 $('salir').onclick = async () => { try { await api('/api/auth/salir', {}); } catch {} location.reload(); };
+function hace(iso) {
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (min < 2) return 'ahora';
+  if (min < 60) return `hace ${min} min`;
+  if (min < 1440) return `hace ${Math.round(min / 60)} h`;
+  return 'el ' + new Date(iso).toLocaleDateString('es-AR');
+}
 async function dispositivosPanel() {
   const box = $('fi-disp');
   async function pintar() {
     const d = await api('/api/auth/dispositivos');
-    const nombre = el('input', { placeholder:'nombre de este dispositivo' });
-    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Dispositivos autorizados'),
-      el('p', { class:'mut' }, `${d.sesiones} sesión(es) abierta(s). Si perdés un teléfono, revocalo acá o con el botón de pánico.` + (d.totp ? ' Acceso con Google Authenticator: activo.' : '')),
-      ...d.dispositivos.map(x => el('div', { class:'item' }, el('div', {}, x.nombre, el('div', { class:'mut' }, 'desde ' + x.creado.slice(0, 10))),
-        el('button', { type:'button', onclick:async () => { if (confirm('¿Revocar este dispositivo?')) { await api('/api/auth/dispositivos/revocar', { id:x.id }); pintar(); } } }, 'Revocar'))),
-      el('label', {}, 'Agregar este dispositivo'), nombre,
-      el('p', {}, el('button', { type:'button', onclick:async () => { try { await registrarDispositivo('', nombre.value || 'Otro dispositivo'); pintar(); } catch (e) { alert(e.message); } } }, 'Registrar')));
+    const nombre = el('input', { placeholder:'nombre de este dispositivo (ej: iPhone de Marco)' });
+    const otras = d.sesiones.filter(x => !x.actual).length;
+    box.replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Sesiones abiertas'),
+      el('p', { class:'mut' }, 'Cada aparato que entró y sigue con la sesión abierta. Si ves uno que no reconocés, cerralo y cambiá el secreto de Google Authenticator.' + (d.totp ? ' Acceso con Google Authenticator: activo.' : '')),
+      ...d.sesiones.map(x => el('div', { class:'item' },
+        el('div', {}, x.nombre || x.aparato, x.actual ? el('span', { class:'good' }, ' · este aparato') : '',
+          el('div', { class:'mut' }, (x.nombre ? x.aparato + ' · ' : '') + `entró ${hace(x.creado)} · última actividad ${hace(x.ultimo)}`)),
+        el('button', { type:'button', onclick:async () => {
+          const n = prompt('Nombre para este aparato (vacío = usar el detectado):', x.nombre || '');
+          if (n === null) return;
+          try { await api('/api/auth/sesiones/nombre', { ref:x.ref, nombre:n }); pintar(); } catch (e) { alert(e.message); }
+        } }, 'Nombre'),
+        el('button', { type:'button', onclick:async () => {
+          if (!confirm(x.actual ? 'Vas a cerrar ESTA sesión y tendrás que volver a entrar. ¿Seguro?' : `¿Cerrar la sesión de ${x.aparato}?`)) return;
+          try { const r = await api('/api/auth/sesiones/cerrar', { ref:x.ref }); if (r.actual) location.reload(); else pintar(); } catch (e) { alert(e.message); }
+        } }, x.actual ? 'Salir' : 'Cerrar'))),
+      otras ? el('p', {}, el('button', { type:'button', onclick:async () => {
+        if (!confirm(`¿Cerrar las otras ${otras} sesión(es) y dejar solo esta?`)) return;
+        try { await api('/api/auth/sesiones/cerrar-otras', {}); pintar(); } catch (e) { alert(e.message); }
+      } }, `Cerrar las otras ${otras}`)) : '',
+      el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Llaves de Face ID / huella'),
+      el('p', { class:'mut' }, d.dispositivos.length ? 'Aparatos que pueden entrar con Face ID o huella. El nombre es solo una etiqueta para reconocerlos.' : 'Todavía no registraste ninguno. Es opcional: podés entrar solo con Google Authenticator.'),
+      ...d.dispositivos.map(x => el('div', { class:'item' }, el('div', {}, x.nombre, el('div', { class:'mut' }, 'registrado el ' + x.creado.slice(0, 10))),
+        el('button', { type:'button', onclick:async () => { if (confirm(`¿Quitar la llave «${x.nombre}»? Ese aparato ya no podrá entrar con Face ID.`)) { await api('/api/auth/dispositivos/revocar', { id:x.id }); pintar(); } } }, 'Quitar'))),
+      el('label', {}, 'Registrar este aparato con Face ID / huella'), nombre,
+      el('p', {}, el('button', { type:'button', onclick:async () => { try { await registrarDispositivo('', nombre.value || 'Otro dispositivo'); pintar(); } catch (e) { alert(e.name === 'NotAllowedError' ? 'Se canceló la verificación.' : e.message); } } }, 'Registrar')));
   }
   pintar().catch(() => {});
 }
