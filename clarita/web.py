@@ -21,7 +21,8 @@ from urllib.parse import urlparse
 from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
-from clarita import agenda, avisos, ficha, monotributo, panico, pedidos, reloj, sincronizador, tablas
+from clarita.ficha import FichaError
+from clarita import agenda, avisos, ficha, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -637,22 +638,29 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 "importe": str(f["importe"]),
                 "ambiente": f["ambiente"],
                 "origen": f["origen"],
+                "tipo": f["tipo_cbte"],
             }
             for f in db.facturas(30)
         ]
 
     @app.get("/factura/<int:factura_id>.pdf")
     def pdf(factura_id: int):
+        """Ver o descargar (`?descargar=1`) una factura. Si no hay archivo guardado, se vuelve a armar."""
         try:
             f = db.factura(factura_id)
         except LookupError:
             abort(404)
-        ruta = Path(f["pdf"] or "").resolve() if f["pdf"] else None
-        if ruta and ruta.is_file() and cfg.carpeta_pdf.resolve() in ruta.parents:
-            return send_file(ruta, mimetype="application/pdf")
-        if f["pdf_datos"]:  # versión publicada: el PDF se guarda en la base, no en disco
-            return Response(bytes(f["pdf_datos"]), mimetype="application/pdf")
-        abort(404)
+        try:
+            datos = reimpresion.pdf_de_factura(cfg, db, f)
+        except (reimpresion.ReimpresionError, FichaError) as exc:
+            return Response(str(exc), status=422, mimetype="text/plain; charset=utf-8")
+        except Exception as exc:   # que un fallo no baje una página de error con cara de archivo
+            db.auditar("pdf_error", f"factura {factura_id}: {type(exc).__name__}: {exc}"[:300])
+            return Response("No pude armar el PDF de esta factura.", status=500, mimetype="text/plain; charset=utf-8")
+        resp = Response(datos, mimetype="application/pdf")
+        resp.headers["Content-Disposition"] = reimpresion.cabecera_descarga(
+            reimpresion.nombre_archivo(db, f), bool(request.args.get("descargar")))
+        return resp
 
     @app.get("/api/clientes")
     @api

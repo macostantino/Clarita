@@ -486,13 +486,20 @@ function resumenNodos(d) {
   return nodos;
 }
 
+function enlacesFactura(f) {
+  const nodos = [];
+  if (f.origen === 'arca') nodos.push(' · ', el('span', { class:'etiqueta-arca', title:'Traída desde ARCA: el PDF se vuelve a armar con los datos autorizados y dice DUPLICADO' }, 'de ARCA'));
+  if (f.tipo === 11) nodos.push(' · ', el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'Ver PDF'), ' · ', el('a', { href:`/factura/${f.id}.pdf?descargar=1`, download:'' }, 'Descargar'));
+  else nodos.push(' · ', f.tipo === 13 ? 'nota de crédito' : f.tipo === 12 ? 'nota de débito' : 'comprobante');
+  return nodos;
+}
 async function cargarFacturas() {
   const box = $('t-facturas');
   try {
     const fs = await api('/api/facturas');
     box.replaceChildren(...(fs.length ? fs.map(f => el('div', { class:'item' },
       el('div', { class:'quien' }, avatar(f.cliente), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, f.cliente),
-        el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), f.ambiente === 'homologacion' ? ' · prueba' : '', ' · ', f.origen === 'arca' ? el('span', { class:'etiqueta-arca', title:'Traída desde ARCA: el PDF original está en tu cuenta de ARCA' }, 'de ARCA') : el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'Ver PDF')))),
+        el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), f.ambiente === 'homologacion' ? ' · prueba' : '', ...enlacesFactura(f)))),
       el('div', { class:'num' }, money(f.importe)))) : [el('div', { class:'mut' }, 'Todavía no hay facturas.')]));
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }

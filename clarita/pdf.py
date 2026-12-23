@@ -6,14 +6,13 @@ import json
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from io import BytesIO
 from pathlib import Path
 
 import qrcode
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
-from reportlab.lib.utils import ImageReader
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 from clarita.tablas import CONCEPTOS, CONDICION_POR_CODIGO, FACTURA_C, TIPOS_DOC_NOMBRE
@@ -46,6 +45,7 @@ class DatosPDF:
     servicio_hasta: date | None = None
     vto_pago: date | None = None
     homologacion: bool = False
+    copia: bool = False   # una reimpresión armada de nuevo (no el archivo original) dice DUPLICADO
 
 
 def url_qr(d: DatosPDF) -> str:
@@ -82,6 +82,47 @@ def cuit_fmt(n: int) -> str:
     return f"{s[:2]}-{s[2:10]}-{s[10:]}" if len(s) == 11 else s
 
 
+def _entra(c, texto: str, fuente: str, tam: float, ancho_max: float) -> str:
+    """Recorta con «…» lo que no entre en el ancho dado, para que un dato largo no pise a otro."""
+    if c.stringWidth(texto, fuente, tam) <= ancho_max:
+        return texto
+    while texto and c.stringWidth(texto + "…", fuente, tam) > ancho_max:
+        texto = texto[:-1]
+    return texto.rstrip() + "…"
+
+
+def dibujar_qr(c, texto: str, x: float, y: float, lado: float) -> None:
+    """Dibuja el QR como vectores y no como imagen: una imagen se emborrona al achicarla o ampliarla y el celular no lo lee.
+
+    Lleva 4 módulos de margen en blanco (lo que pide el estándar) dentro del lado indicado. Las filas se dibujan en tramos
+    seguidos y con un pequeño solape para que ningún visor deje rayitas blancas entre módulos.
+    """
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=0)
+    qr.add_data(texto)
+    qr.make(fit=True)
+    matriz = qr.get_matrix()
+    n = len(matriz)
+    margen = 4
+    mod = lado / (n + 2 * margen)
+    c.saveState()
+    c.setFillColor(colors.white)
+    c.rect(x, y, lado, lado, stroke=0, fill=1)
+    c.setFillColor(colors.black)
+    solape = mod * 0.04
+    for fila, celdas in enumerate(matriz):
+        yy = y + lado - (margen + fila + 1) * mod
+        col = 0
+        while col < n:
+            if not celdas[col]:
+                col += 1
+                continue
+            ini = col
+            while col < n and celdas[col]:
+                col += 1
+            c.rect(x + (margen + ini) * mod - solape, yy - solape, (col - ini) * mod + 2 * solape, mod + 2 * solape, stroke=0, fill=1)
+    c.restoreState()
+
+
 def generar(d: DatosPDF, destino: Path) -> Path:
     destino = Path(destino)
     destino.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +136,7 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     c.setStrokeColor(colors.black)
     c.rect(m, top - 50 * mm, ancho - 2 * m, 50 * mm)
     c.setFont("Helvetica-Bold", 10)
-    c.drawCentredString(ancho / 2, top - 5 * mm, "ORIGINAL")
+    c.drawCentredString(ancho / 2, top - 5 * mm, "DUPLICADO" if d.copia else "ORIGINAL")
     c.line(m, top - 7 * mm, ancho - m, top - 7 * mm)
     medio = ancho / 2
     c.line(medio, top - 7 * mm, medio, top - 50 * mm)
@@ -114,15 +155,23 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     c.setFont("Helvetica-Bold", 14)
     c.drawString(m + 4 * mm, y, d.emisor_nombre[:34])
     c.setFont("Helvetica", 9)
+    x_emisor, limite = m + 4 * mm, medio - 3 * mm
     for etiqueta, valor in (
         ("Domicilio comercial: ", d.emisor_domicilio),
         ("Condición frente al IVA: ", d.emisor_condicion),
     ):
         y -= 8 * mm
         c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(m + 4 * mm, y, etiqueta)
+        c.drawString(x_emisor, y, etiqueta)
+        x_valor = x_emisor + c.stringWidth(etiqueta, "Helvetica-Bold", 8.5)
         c.setFont("Helvetica", 8.5)
-        c.drawString(m + 4 * mm + c.stringWidth(etiqueta, "Helvetica-Bold", 8.5), y, valor[:60])
+        lineas = simpleSplit(valor, "Helvetica", 8.5, limite - x_valor) or [""]
+        if len(lineas) > 2:   # no hay lugar para más de dos renglones: lo que sobra se corta
+            lineas = [lineas[0], _entra(c, " ".join(lineas[1:]), "Helvetica", 8.5, limite - x_valor)]
+        c.drawString(x_valor, y, lineas[0])
+        for extra in lineas[1:]:
+            y -= 4 * mm
+            c.drawString(x_valor, y, extra)
 
     # Comprobante (derecha)
     x = medio + 12 * mm
@@ -147,43 +196,43 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     y = top - 50 * mm
     if d.concepto in (2, 3):
         c.rect(m, y - 8 * mm, ancho - 2 * m, 8 * mm)
-        c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(
-            m + 4 * mm,
-            y - 5.3 * mm,
-            f"Período Facturado Desde: {fmt(d.servicio_desde)}     Hasta: {fmt(d.servicio_hasta)}"
-            f"     Fecha de Vto. para el pago: {fmt(d.vto_pago)}",
-        )
+        if d.servicio_desde or d.servicio_hasta or d.vto_pago:   # en un duplicado rearmado desde ARCA estas fechas pueden no estar
+            c.setFont("Helvetica-Bold", 8.5)
+            c.drawString(
+                m + 4 * mm,
+                y - 5.3 * mm,
+                f"Período Facturado Desde: {fmt(d.servicio_desde)}     Hasta: {fmt(d.servicio_hasta)}"
+                f"     Fecha de Vto. para el pago: {fmt(d.vto_pago)}",
+            )
         y -= 8 * mm
 
     # Receptor
-    alto_rec = 20 * mm
+    alto_rec = 25 * mm
     c.rect(m, y - alto_rec - 1 * mm, ancho - 2 * m, alto_rec)
     tipo = TIPOS_DOC_NOMBRE.get(d.cliente_doc_tipo, str(d.cliente_doc_tipo))
     doc = cuit_fmt(d.cliente_doc_nro) if d.cliente_doc_tipo in (80, 86) else str(d.cliente_doc_nro)
     if d.cliente_doc_tipo == 99:
         doc, tipo = "-", "Doc."
     filas = (
-        (f"{tipo}: ", doc, "Apellido y Nombre / Razón Social: ", d.cliente_nombre),
-        (
-            "Condición frente al IVA: ",
-            CONDICION_POR_CODIGO.get(d.cliente_condicion, ""),
-            "Domicilio: ",
-            d.cliente_domicilio or "",
-        ),
+        (f"{tipo}: ", doc, "Condición frente al IVA: ", CONDICION_POR_CODIGO.get(d.cliente_condicion, "")),
+        ("Apellido y Nombre / Razón Social: ", d.cliente_nombre, "", ""),
+        ("Domicilio: ", d.cliente_domicilio or "", "", ""),
         ("Condición de venta: ", "Contado", "", ""),
     )
     yy = y - 6 * mm
+    derecha = m + 78 * mm
     for e1, v1, e2, v2 in filas:
         c.setFont("Helvetica-Bold", 8.5)
         c.drawString(m + 4 * mm, yy, e1)
+        x1 = m + 4 * mm + c.stringWidth(e1, "Helvetica-Bold", 8.5)
         c.setFont("Helvetica", 8.5)
-        c.drawString(m + 4 * mm + c.stringWidth(e1, "Helvetica-Bold", 8.5), yy, v1)
+        c.drawString(x1, yy, _entra(c, v1, "Helvetica", 8.5, (derecha - 3 * mm if e2 else ancho - m - 4 * mm) - x1))
         if e2:
             c.setFont("Helvetica-Bold", 8.5)
-            c.drawString(m + 72 * mm, yy, e2)
+            c.drawString(derecha, yy, e2)
+            x2 = derecha + c.stringWidth(e2, "Helvetica-Bold", 8.5)
             c.setFont("Helvetica", 8.5)
-            c.drawString(m + 72 * mm + c.stringWidth(e2, "Helvetica-Bold", 8.5), yy, v2[:45])
+            c.drawString(x2, yy, _entra(c, v2, "Helvetica", 8.5, ancho - m - 4 * mm - x2))
         yy -= 5.5 * mm
     y -= alto_rec + 3 * mm
 
@@ -214,12 +263,8 @@ def generar(d: DatosPDF, destino: Path) -> Path:
         c.drawRightString(ancho - m - 4 * mm, yy, pesos(val))
 
     # QR y CAE
-    img = qrcode.make(url_qr(d), box_size=4, border=1)
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
     lado = 32 * mm
-    c.drawImage(ImageReader(buf), m, m + 8 * mm, lado, lado)
+    dibujar_qr(c, url_qr(d), m, m + 8 * mm, lado)
     c.setFont("Helvetica-Bold", 11)
     c.drawString(m + lado + 6 * mm, m + 30 * mm, "ARCA")
     c.setFont("Helvetica-BoldOblique", 9)
