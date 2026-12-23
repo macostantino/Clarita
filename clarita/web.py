@@ -449,7 +449,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         todas = agenda.listar(db, hoy)
         return {
             "hoy": hoy.isoformat(),
-            "vencidas": [x for x in todas if x["estado"] == "vencida"],
+            "vencidas": [x for x in todas if x["estado"] == "vencida" and not x["cliente_bloqueado"]],   # a un cliente bloqueado no se le propone facturar
             "proximas": [x for x in todas if x["estado"] == "proxima"],
             "todas": todas,
             "frecuencias": [{"clave": k, "nombre": v[0]} for k, v in agenda.FRECUENCIAS.items()],
@@ -718,8 +718,11 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     @app.get("/api/clientes")
     @api
     def clientes():
+        n_facturas = db.cantidad_facturas_por_cliente()
         return [
             {
+                "bloqueado": c.bloqueado,
+                "facturas": n_facturas.get(c.id, 0),
                 "id": c.id,
                 "nombre": c.nombre,
                 "documento": "sin documento"
@@ -786,6 +789,29 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         )
         db.auditar("cliente_editado", f"#{c.id}")
         return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
+
+    def _id_cliente(d) -> int:
+        try:
+            return int(d.get("id"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Falta elegir el cliente.") from exc
+
+    @app.post("/api/clientes/bloquear")
+    @api
+    def cliente_bloquear():
+        d = request.json or {}
+        c = db.bloquear_cliente(_id_cliente(d), bool(d.get("bloqueado", True)))
+        db.auditar("cliente_bloqueado" if c.bloqueado else "cliente_desbloqueado", f"#{c.id} {c.nombre}")
+        return {"id": c.id, "nombre": c.nombre, "bloqueado": c.bloqueado}
+
+    @app.post("/api/clientes/borrar")
+    @api
+    def cliente_borrar():
+        cid = _id_cliente(request.json or {})
+        c = db.cliente(cid)
+        db.borrar_cliente(cid)
+        db.auditar("cliente_borrado", f"#{c.id} {c.nombre}")
+        return {"id": cid, "nombre": c.nombre}
 
     @app.post("/api/clientes/apodo")
     @api

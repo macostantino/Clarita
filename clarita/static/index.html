@@ -78,6 +78,11 @@
   .sync { border:1px solid var(--line); border-radius:var(--radio); padding:14px 16px; margin:14px 0; }
   .etiqueta-arca { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; border-radius:99px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
 
+  .etiqueta-bloq { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; margin-left:6px; border-radius:99px; background:color-mix(in srgb, var(--bad) 14%, transparent); color:var(--bad); vertical-align:middle; }
+  .item.bloq .quien { opacity:.55; }
+  .acciones-cliente { margin-top:16px; padding-top:14px; border-top:1px dashed var(--line); }
+  button.peligro { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 45%, var(--line)); }
+
   /* --- tarjetas --- */
   .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radio); padding:18px; margin-bottom:14px; box-shadow:var(--sombra); }
   section.card { scroll-margin-top:16px; }
@@ -333,6 +338,10 @@
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <button id="c-cancelar" type="button" class="hide">Cancelar</button> <span id="c-msg" class="mut"></span></p>
+    <div class="acciones-cliente hide" id="c-acciones">
+      <p class="mut" id="c-acc-nota"></p>
+      <p class="row"><button type="button" id="c-bloquear"></button> <button type="button" id="c-borrar" class="peligro">Borrar cliente</button></p>
+    </div>
     </details>
   </section>
   <section id="t-agenda" class="card hide"></section>
@@ -570,6 +579,31 @@ function salirDeEdicionCliente() {
   for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
   $('c-tipo').value = 'dni';
   $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Agregar un cliente'; $('c-form').open = false;
+  $('c-acciones').classList.add('hide');
+}
+function accionesCliente(c) {
+  $('c-acciones').classList.remove('hide');
+  $('c-bloquear').textContent = c.bloqueado ? 'Desbloquear' : 'Bloquear para facturar';
+  $('c-borrar').classList.toggle('hide', c.facturas > 0);   // con facturas emitidas no se puede borrar: lo que queda es bloquearlo
+  $('c-acc-nota').textContent = c.bloqueado ? 'Está bloqueado: no aparece para facturar hasta que lo desbloquees. Sus facturas y resúmenes siguen estando.'
+    : c.facturas ? `Tiene ${c.facturas} factura${c.facturas === 1 ? '' : 's'} emitida${c.facturas === 1 ? '' : 's'}, así que no se puede borrar. Si no querés facturarle más, bloquealo.`
+    : 'Todavía no le facturaste: lo podés borrar. O bloquearlo, para que no aparezca al facturar.';
+  $('c-bloquear').onclick = async () => {
+    if (!c.bloqueado && !confirm(`¿Bloquear a ${c.nombre}?\n\nNo va a aparecer para facturar hasta que lo desbloquees. Sus facturas y resúmenes siguen estando.`)) return;
+    try {
+      await api('/api/clientes/bloquear', { id:c.id, bloqueado:!c.bloqueado });
+      salirDeEdicionCliente(); await cargarClientes();
+      $('c-ok').textContent = c.bloqueado ? `${c.nombre} quedó desbloqueado.` : `${c.nombre} quedó bloqueado.`; $('c-ok').classList.remove('hide');
+    } catch (e) { $('c-msg').className = 'err'; $('c-msg').textContent = e.message; }
+  };
+  $('c-borrar').onclick = async () => {
+    if (!confirm(`¿Borrar a ${c.nombre}?\n\nNo se puede deshacer.`)) return;
+    try {
+      await api('/api/clientes/borrar', { id:c.id });
+      salirDeEdicionCliente(); await cargarClientes();
+      $('c-ok').textContent = `${c.nombre} se borró.`; $('c-ok').classList.remove('hide');
+    } catch (e) { $('c-msg').className = 'err'; $('c-msg').textContent = e.message; }
+  };
 }
 function editarCliente(c) {
   CLIENTE_EDITANDO = c.id; $('c-ok').classList.add('hide'); $('c-form').open = true;
@@ -577,6 +611,7 @@ function editarCliente(c) {
   $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || '';
   $('c-guardar').textContent = 'Guardar cambios'; $('c-cancelar').classList.remove('hide'); $('c-titulo').textContent = `Editando a ${c.nombre} (#${c.id})`;
   $('c-msg').className = 'mut'; $('c-msg').textContent = 'Las facturas ya emitidas no cambian: guardan los datos que tenían.';
+  accionesCliente(c);
   $('c-nombre').scrollIntoView({ behavior:'smooth', block:'center' });
 }
 function revisarDelPdf(p) {
@@ -612,8 +647,8 @@ async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     CLIENTES = cs;
-    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
-      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
+    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' + (c.bloqueado ? ' bloq' : '') },
+      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : '', c.bloqueado ? el('span', { class:'etiqueta-bloq', title:'No aparece para facturar hasta que lo desbloquees' }, 'bloqueado') : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
       el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut idc' }, '#' + c.id),
         el('button', { type:'button', onclick:() => editarCliente(c) }, 'Editar')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
@@ -651,14 +686,14 @@ async function pintarAgenda(a) {
   for (const v of a.todas) {
     const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
     nodos.push(el('div', { class:'item' },
-      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`),
+      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`), v.cliente_bloqueado ? el('span', { class:'etiqueta-bloq', title:'No se le propone facturar hasta que lo desbloquees en Clientes' }, 'cliente bloqueado') : '',
         el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
         el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
       el('div', { class:'row' }, el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado),
         el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
         el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
   }
-  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
+  const cli = el('select', {}, ...clientes.filter(c => !c.bloqueado || (EDITANDO && EDITANDO.cliente_id === c.id)).map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
   const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
   const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));

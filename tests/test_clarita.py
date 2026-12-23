@@ -2180,3 +2180,139 @@ def test_pagina_resumen_tiene_buscador_de_clientes():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     for pieza in ('role="combobox"', 'id="r-sug"', "function sugerencias", "cliente_ids: R_SEL ? [R_SEL] : null", "d.filtro"):
         assert pieza in html, pieza
+
+
+# --- clientes: bloquear y borrar ---
+def test_cliente_bloqueado_no_se_puede_facturar_pero_sigue_en_el_historial(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    jose = db.clientes()[0]
+    otra = db.agregar_cliente("Ana Pérez", 80, 20111111112, 5)
+    assert db.bloquear_cliente(jose.id, True).bloqueado is True
+    for texto in ("jose", "José Pérez", f"#{jose.id}", "30123456"):
+        with pytest.raises(LookupError, match="José Pérez está bloqueado"):
+            db.buscar_cliente(texto)
+    with pytest.raises(LookupError, match="No encontré"):
+        db.buscar_cliente("nadie")                    # algo que no existe sigue diciendo lo de siempre
+    assert db.buscar_cliente("ana").id == otra.id     # los demás no se afectan
+    assert [c.nombre for c in db.buscar_clientes("jose")] == ["José Pérez"]     # el resumen y el historial lo siguen viendo
+    with pytest.raises(LookupError, match="bloqueado"):
+        f.facturar("jose", 1000)
+    with pytest.raises(LookupError, match="bloqueado"):
+        pedir()
+    assert db.facturas() == []
+    db.bloquear_cliente(jose.id, False)
+    assert db.buscar_cliente("jose").id == jose.id and not db.cliente(jose.id).bloqueado
+
+
+def test_bloquear_a_un_cliente_con_un_pedido_pendiente_frena_la_emision(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    f.db.bloquear_cliente(f.db.clientes()[0].id, True)
+    with pytest.raises(LookupError, match="bloqueado"):
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.facturas() == []
+
+
+def test_un_bloqueado_no_tapa_un_ambiguo_entre_los_activos(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    a1, a2 = db.agregar_cliente("Ana Uno", 80, 20111111112, 5), db.agregar_cliente("Ana Dos", 80, 20222222223, 5)
+    a3 = db.agregar_cliente("Ana Tres", 80, 20333333334, 5)
+    db.bloquear_cliente(a3.id, True)
+    with pytest.raises(LookupError, match="Hay varios clientes"):
+        db.buscar_cliente("ana")
+
+
+def test_borrar_cliente_solo_si_nunca_se_le_facturo(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    jose = db.clientes()[0]
+    nuevo = db.agregar_cliente("Sin Facturas SA", 80, 30500010912, 1)
+    # con un pedido sin confirmar o un vencimiento en la agenda, primero hay que resolverlos
+    pid = pedidos.pedir(cfg, db, "sin facturas", "1000", enviar=lambda *a: None)
+    with pytest.raises(ValueError, match="pedido de factura sin confirmar"):
+        db.borrar_cliente(nuevo.id)
+    db.actualizar_pedido(pid, estado="cancelado")
+    db.agregar_agenda(nuevo.id, 1000, None, None, "unica", "2026-12-30")
+    with pytest.raises(ValueError, match="1 vencimiento en la Agenda"):
+        db.borrar_cliente(nuevo.id)
+    db._ejecutar("DELETE FROM agenda WHERE cliente_id = ?", (nuevo.id,)); db.con.commit()
+    db.borrar_cliente(nuevo.id)                                  # los pedidos ya cancelados se van con él
+    assert nuevo.id not in [c.id for c in db.clientes()]
+    with pytest.raises(LookupError):
+        db.cliente(nuevo.id)
+    with pytest.raises(LookupError):
+        db.pedido(pid)
+    # con facturas: no, y lo que queda es bloquearlo
+    pid2 = pedir()
+    pedidos.confirmar(cfg, db, f, pid2, _codigo(mails))
+    assert db.facturas_de_cliente(jose.id) == 1
+    with pytest.raises(ValueError, match="1 factura emitida: no se puede borrar. Si no querés facturarle más, bloquealo"):
+        db.borrar_cliente(jose.id)
+    assert db.cantidad_facturas_por_cliente() == {jose.id: 1}
+
+
+def test_web_clientes_bloquear_y_borrar(web):
+    c, post, f, cfg = web
+    base = "http://127.0.0.1:8765"
+    ficha.sembrar(cfg, f.db)
+    libre = f.db.agregar_cliente("Libre SA", 80, 30500010912, 1)
+    usado = f.db.agregar_cliente("Usado SA", 80, 30711111118, 1)
+    f.db.registrar_factura(cliente_id=usado.id, ambiente=cfg.ambiente, fecha="2026-12-01", punto_venta=1, tipo_cbte=11, numero=1,
+                           importe=10.0, concepto=2, descripcion=None, cae="70000000000001", cae_vto="2027-01-10", pdf=None)
+    lista = {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}
+    assert lista[libre.id]["facturas"] == 0 and lista[usado.id]["facturas"] == 1 and lista[usado.id]["bloqueado"] is False
+    r = post("/api/clientes/bloquear", {"id": usado.id, "bloqueado": True}).get_json()
+    assert r["bloqueado"] is True
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[usado.id]["bloqueado"] is True
+    assert "usado sa" in post("/api/decir", {"frase": "facturale 1000 a usado sa"}).get_json()["error"].lower()
+    assert post("/api/clientes/bloquear", {"id": usado.id, "bloqueado": False}).get_json()["bloqueado"] is False
+    bad = post("/api/clientes/borrar", {"id": usado.id})
+    assert bad.status_code == 400 and "1 factura emitida" in bad.get_json()["error"]
+    assert post("/api/clientes/borrar", {"id": libre.id}).get_json()["nombre"] == "Libre SA"
+    assert libre.id not in {x["id"] for x in c.get("/api/clientes", base_url=base).get_json()}
+    assert post("/api/clientes/borrar", {"id": 99999}).status_code == 400 and post("/api/clientes/bloquear", {}).status_code == 400
+    eventos = [a["evento"] for a in f.db.auditoria(20)]
+    assert {"cliente_bloqueado", "cliente_desbloqueado", "cliente_borrado"} <= set(eventos)
+
+
+def test_agenda_no_propone_facturar_a_un_cliente_bloqueado(web):
+    from clarita import agenda, avisos
+
+    c, post, f, cfg = web
+    ficha.sembrar(cfg, f.db)
+    cli = f.db.agregar_cliente("Alquiler SA", 80, 30500010912, 1)
+    f.db.agregar_agenda(cli.id, 80000, "alquiler", None, "mensual", "2026-12-01")
+    hoy = date(2026, 12, 22)
+    assert [v["cliente"] for v in agenda.listar(f.db, hoy) if v["estado"] == "vencida"] == ["Alquiler SA"]
+    assert len(avisos._agenda(f.db, hoy)) == 1
+    f.db.bloquear_cliente(cli.id, True)
+    item = agenda.listar(f.db, hoy)[0]
+    assert item["cliente_bloqueado"] is True and avisos._agenda(f.db, hoy) == []
+    pedido = post("/api/agenda/preparar", {"id": item["id"]})
+    assert pedido.status_code == 400 and "bloqueado" in pedido.get_json()["error"]
+
+
+def test_la_base_vieja_gana_la_columna_bloqueado_y_la_migracion_la_conserva(tmp_path):
+    import sqlite3
+
+    from clarita.db import DB, copiar
+
+    viejo = tmp_path / "viejo.db"
+    con = sqlite3.connect(viejo)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, doc_nro INTEGER NOT NULL, "
+                "condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT (datetime('now')))")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit(); con.close()
+    db = DB(str(viejo))
+    assert db.clientes()[0].bloqueado is False and db.bloquear_cliente(1, True).bloqueado is True
+    copia = DB(str(tmp_path / "copia.db"))
+    copiar(db, copia)
+    assert copia.cliente(1).bloqueado is True
+
+
+def test_pagina_clientes_ofrece_bloquear_y_borrar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('id="c-acciones"', "/api/clientes/bloquear", "/api/clientes/borrar", "c.facturas > 0", "etiqueta-bloq", "Bloquear para facturar", "cliente_bloqueado"):
+        assert pieza in html, pieza
