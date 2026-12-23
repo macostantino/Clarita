@@ -22,11 +22,12 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
-from clarita import agenda, avisos, ficha, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita import agenda, avisos, emergencia, ficha, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
 HTML = Path(__file__).with_name("static") / "index.html"
+HTML_EMERGENCIA = Path(__file__).with_name("static") / "emergencia.html"
 CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
@@ -125,7 +126,7 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
 
 
 COOKIE = "clarita_sesion"
-RUTAS_ABIERTAS = {"/", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
+RUTAS_ABIERTAS = {"/", "/emergencia", "/api/emergencia/activar", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
                   "/api/auth/login/opciones", "/api/auth/login/verificar",
                   "/api/auth/totp/alta", "/api/auth/totp/confirmar", "/api/auth/totp/login"}
 
@@ -167,7 +168,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             if not request.is_json:
                 abort(415)
             # Bloqueada: lo único que se acepta es repetir el pánico.
-            if db.bloqueado() and request.path != "/api/panico":
+            if db.bloqueado() and request.path not in ("/api/panico", "/api/emergencia/activar"):
                 return jsonify(error=f"Clarita está bloqueada ({db.bloqueado()}). Hay que desbloquearla fuera de la página."), 423
 
     @app.after_request
@@ -342,10 +343,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             return jsonify(enviado=r["mail"]["enviado"], cantidad=r["mail"]["cantidad"], nuevos=r["nuevos"],
                            mail=r["mail"], sync={k: sync.get(k) for k in ("importadas", "pendientes", "errores", "error")})
 
-    @app.post("/api/panico")
-    @api
-    def boton_panico():
-        res = panico.activar(cfg, db, kms)
+    def ejecutar_panico(motivo: str) -> dict:
+        res = panico.activar(cfg, db, kms, motivo=motivo)
         if nube:  # además: nadie sigue adentro y hay que volver a registrar un dispositivo
             try:
                 ses, creds = acceso.cortar_todo()
@@ -356,6 +355,41 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "pasos": [{"paso": n, "ok": ok, "detalle": d} for n, ok, d in res],
             "arca": panico.PASOS_ARCA,
         }
+
+    @app.post("/api/panico")
+    @api
+    def boton_panico():
+        return ejecutar_panico("botón de pánico")
+
+    # --- código de emergencia: el pánico sin teléfono ---
+    @app.get("/api/emergencia")
+    @api
+    def emergencia_estado():
+        return {**emergencia.estado(db), "url": f"{origen}/emergencia" if origen else None}
+
+    @app.post("/api/emergencia/generar")
+    @api
+    def emergencia_generar():
+        return {"codigo": emergencia.generar(db), "url": f"{origen}/emergencia" if origen else None}
+
+    @app.get("/emergencia")
+    def emergencia_pagina():
+        return Response(HTML_EMERGENCIA.read_text(encoding="utf-8"), mimetype="text/html")
+
+    @app.post("/api/emergencia/activar")
+    def emergencia_activar():
+        """Sin sesión: lo único que pide es el código de emergencia. Solo corta, nunca emite ni deja entrar."""
+        if not nube:
+            return jsonify(error="La página de emergencia funciona en la versión publicada de Clarita."), 400
+        try:
+            acceso.emergencia_verificar(str((request.json or {}).get("codigo", "")), de_donde())
+        except AuthError as exc:
+            return jsonify(error=str(exc)), exc.codigo
+        db.auditar("emergencia_activada", f"desde {de_donde()}")
+        try:
+            return jsonify(ejecutar_panico("código de emergencia"))
+        except Exception as exc:
+            return jsonify(error=f"El bloqueo local se hizo, pero algo falló después: {type(exc).__name__}: {exc}"), 500
 
     @app.post("/api/decir")
     @api

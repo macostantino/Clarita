@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#F3F1EA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1311" media="(prefers-color-scheme: dark)">
+<title>Clarita · Emergencia</title>
+<style>
+  :root { color-scheme: light dark; --bg:#F3F1EA; --card:#FFFFFF; --ink:#16201C; --mut:#69706A; --line:#E2DFD3; --bad:#D8453F; --ok:#1F9254; --acc:#0E6B63; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0F1311; --card:#181E1B; --ink:#EDF1EC; --mut:#98A39B; --line:#28312C; --bad:#FF7F78; --ok:#4FCB86; --acc:#4FD1C0; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); -webkit-font-smoothing:antialiased; }
+  main { max-width:520px; margin:0 auto; padding:28px 16px calc(40px + env(safe-area-inset-bottom)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:22px; padding:20px; box-shadow:0 14px 30px -18px rgba(22,32,28,.3); }
+  h1 { font-size:22px; margin:0 0 6px; letter-spacing:-.02em; }
+  p { margin:8px 0; } .mut { color:var(--mut); font-size:14.5px; }
+  label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:18px 0 6px; }
+  input { width:100%; padding:14px; border-radius:14px; border:1px solid var(--line); background:transparent; color:inherit; font:600 18px ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.06em; text-transform:uppercase; }
+  input:focus { outline:2px solid color-mix(in srgb, var(--bad) 55%, transparent); outline-offset:1px; }
+  button { width:100%; margin-top:16px; padding:15px; border-radius:14px; border:0; background:var(--bad); color:#fff; font:800 16px system-ui,sans-serif; cursor:pointer; }
+  button[disabled] { opacity:.55; }
+  .err { color:var(--bad); font-weight:600; } .good { color:var(--ok); }
+  .paso { padding:6px 0; border-top:1px solid var(--line); font-size:15px; } .paso:first-of-type { border-top:0; }
+  .grande { font-size:20px; font-weight:800; color:var(--bad); margin:0 0 8px; }
+  .hide { display:none; }
+  ol { padding-left:20px; margin:8px 0; } li { margin:4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card" id="pedir">
+    <h1>🛑 Emergencia</h1>
+    <p class="mut">Para cortar Clarita si no tenés el teléfono. Pegá el código de emergencia que guardaste. Esto <strong>solo bloquea</strong>: no emite facturas ni deja entrar a nadie.</p>
+    <label for="codigo">Código de emergencia</label>
+    <input id="codigo" type="text" name="clarita-emergencia" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"
+           inputmode="text" enterkeyhint="go" data-lpignore="true" data-1p-ignore="true" data-form-type="other" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+    <p id="msg" class="err"></p>
+    <button id="activar" type="button">Bloquear todo ahora</button>
+  </div>
+  <div class="card hide" id="listo"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs, ...hijos) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v); n.append(...hijos); return n; };
+async function activar() {
+  $('msg').textContent = ''; $('activar').disabled = true;
+  try {
+    const r = await fetch('/api/emergencia/activar', { method:'POST', headers:{ 'Content-Type':'application/json', 'X-Clarita':'1' }, body: JSON.stringify({ codigo: $('codigo').value }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'No pude completar el pedido.');
+    $('pedir').classList.add('hide'); $('listo').classList.remove('hide');
+    $('listo').replaceChildren(el('p', { class:'grande' }, 'Clarita quedó bloqueada'),
+      ...d.pasos.map(p => el('div', { class:'paso ' + (p.ok ? 'good' : 'err') }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
+      el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
+      el('ol', {}, ...d.arca.map(x => el('li', {}, x))));
+  } catch (e) { $('msg').textContent = e.message; $('activar').disabled = false; }
+}
+$('activar').onclick = activar;
+$('codigo').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') activar(); });
+</script>
+</body>
+</html>

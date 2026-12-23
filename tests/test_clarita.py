@@ -1988,3 +1988,90 @@ def test_la_ficha_aclara_que_el_nombre_sale_en_la_factura():
 def test_las_cajas_de_dos_columnas_se_alinean_aunque_una_etiqueta_ocupe_dos_renglones():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     assert ".grid > div { display:flex; flex-direction:column; justify-content:flex-end; }" in html
+
+
+# --- código de emergencia (pánico sin teléfono) ---
+def test_codigo_de_emergencia_se_guarda_solo_como_huella(pedidos_env):
+    from clarita import emergencia
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    assert emergencia.estado(f.db) == {"hay": False, "creado": None}
+    assert not emergencia.verificar(f.db, "CUALQUIERA")
+    codigo = emergencia.generar(f.db)
+    assert len(codigo) == 29 and codigo.count("-") == 5 and set(codigo.replace("-", "")) <= set(emergencia.ALFABETO)
+    crudo = f.db.sistema_get("emergencia")
+    assert codigo.replace("-", "") not in crudo and codigo not in crudo   # no queda el código, solo su huella
+    assert emergencia.estado(f.db)["hay"]
+    # tolera minúsculas, espacios y guiones al pegarlo o escribirlo
+    assert emergencia.verificar(f.db, codigo) and emergencia.verificar(f.db, codigo.lower().replace("-", " "))
+    assert not emergencia.verificar(f.db, codigo[:-1] + ("A" if codigo[-1] != "A" else "B"))
+    assert not emergencia.verificar(f.db, "")
+    # uno nuevo anula al anterior
+    nuevo = emergencia.generar(f.db)
+    assert nuevo != codigo and not emergencia.verificar(f.db, codigo) and emergencia.verificar(f.db, nuevo)
+
+
+def test_nube_pagina_de_emergencia_no_pide_sesion_y_el_resto_si(nube):
+    c, acceso, f, cfg, reloj = nube
+    pagina = c.get("/emergencia", base_url=ORIGEN)
+    assert pagina.status_code == 200 and "Bloquear todo ahora" in pagina.text and "noindex" in pagina.text
+    assert "Content-Security-Policy" in pagina.headers
+    # generar y ver el estado sí piden sesión
+    assert c.get("/api/emergencia", base_url=ORIGEN).status_code == 401
+    assert c.post("/api/emergencia/generar", json={}, base_url=ORIGEN, headers={"X-Clarita": "1"}).status_code == 401
+
+
+def test_nube_generar_codigo_y_usarlo_sin_sesion_corta_todo(nube):
+    c, acceso, f, cfg, reloj = nube
+    _entrar(c, acceso)
+    post = lambda ruta, datos: c.post(ruta, json=datos, base_url=ORIGEN, headers={"X-Clarita": "1"})  # noqa: E731
+    assert c.get("/api/emergencia", base_url=ORIGEN).get_json()["hay"] is False
+    gen = post("/api/emergencia/generar", {}).get_json()
+    assert gen["url"] == f"{ORIGEN}/emergencia" and len(gen["codigo"]) == 29
+    assert c.get("/api/emergencia", base_url=ORIGEN).get_json()["hay"] is True
+    # el teléfono se perdió: otro aparato, sin cookie
+    c.delete_cookie("clarita_sesion", domain="clarita.test")
+    assert c.get("/api/meta", base_url=ORIGEN).status_code == 401
+    mal = post("/api/emergencia/activar", {"codigo": "AAAA-BBBB"})
+    assert mal.status_code == 403 and "no es correcto" in mal.get_json()["error"] and not f.db.bloqueado()
+    ok = post("/api/emergencia/activar", {"codigo": gen["codigo"].lower()})
+    assert ok.status_code == 200 and f.db.bloqueado() and "código de emergencia" in f.db.bloqueado()
+    assert any(p["paso"].startswith("Bloquear la app") and p["ok"] for p in ok.get_json()["pasos"]) and ok.get_json()["arca"]
+    eventos = [a["evento"] for a in f.db.auditoria()]
+    assert "emergencia_activada" in eventos and "panico" in eventos
+    # ya bloqueada, se puede repetir (y las demás escrituras siguen frenadas)
+    assert post("/api/emergencia/activar", {"codigo": gen["codigo"]}).status_code == 200
+    assert post("/api/decir", {"frase": "x"}).status_code in (401, 423)
+
+
+def test_nube_codigo_de_emergencia_limita_intentos_sin_trabar_el_ingreso(nube):
+    c, acceso, f, cfg, reloj = nube
+    _entrar(c, acceso)
+    post = lambda ruta, datos: c.post(ruta, json=datos, base_url=ORIGEN, headers={"X-Clarita": "1"})  # noqa: E731
+    gen = post("/api/emergencia/generar", {}).get_json()
+    for _ in range(5):
+        assert post("/api/emergencia/activar", {"codigo": "MALO"}).status_code == 403
+    # al sexto intento desde el mismo lugar: frenado, aunque el código sea el bueno
+    r = post("/api/emergencia/activar", {"codigo": gen["codigo"]})
+    assert r.status_code == 429 and not f.db.bloqueado()
+    # esos fallos no cuentan para el ingreso con Google Authenticator
+    desde = (reloj["t"] - timedelta(minutes=15)).isoformat(timespec="seconds")
+    assert f.db.fallos_recientes(desde) == 0 and f.db.fallos_emergencia(desde) == 5
+    # pasada la ventana, se puede de nuevo
+    reloj["t"] += timedelta(minutes=16)
+    assert post("/api/emergencia/activar", {"codigo": gen["codigo"]}).status_code == 200 and f.db.bloqueado()
+
+
+def test_emergencia_sin_codigo_generado_no_deja_pasar(nube):
+    c, acceso, f, cfg, reloj = nube
+    r = c.post("/api/emergencia/activar", json={"codigo": "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"}, base_url=ORIGEN, headers={"X-Clarita": "1"})
+    assert r.status_code == 403 and not f.db.bloqueado()
+    assert c.post("/api/emergencia/activar", json={"codigo": ""}, base_url="https://otro.example", headers={"X-Clarita": "1"}).status_code == 403
+
+
+def test_pagina_ofrece_generar_el_codigo_y_lista_los_cortes_sin_clarita():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ("/api/emergencia/generar", "Se muestra una sola vez", "Otras formas de cortar sin Clarita", "Inhabilitar", "no cierra las sesiones abiertas"):
+        assert pieza in html, pieza
+    em = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "emergencia.html").read_text(encoding="utf-8")
+    assert "/api/emergencia/activar" in em and 'name="clarita-emergencia"' in em and "autocomplete=\"off\"" in em

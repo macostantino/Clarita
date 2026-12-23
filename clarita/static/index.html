@@ -184,6 +184,8 @@
 
   /* --- emergencia --- */
   .emergencia { margin-top:22px; padding:16px; border-radius:18px; border:1px dashed color-mix(in srgb, var(--bad) 55%, transparent); background:color-mix(in srgb, var(--bad) 6%, transparent); }
+  .cod-em { margin:10px 0; padding:14px; border-radius:14px; border:1px solid var(--line); background:var(--card); font:700 19px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.05em; word-break:break-all; user-select:all; -webkit-user-select:all; text-align:center; }
+  .em-sep { margin:18px 0 10px; border:0; border-top:1px dashed color-mix(in srgb, var(--bad) 40%, transparent); }
   .panic { width:100%; margin-top:4px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:800; letter-spacing:.01em; box-shadow:0 10px 20px -12px var(--bad); }
   @media (hover:hover) { .panic:hover { border-color:var(--bad); box-shadow:0 14px 26px -12px var(--bad); } }
   .banner { background:linear-gradient(135deg, var(--bad), color-mix(in srgb, var(--bad) 70%, #000)); color:#fff; padding:14px 16px; border-radius:16px; margin-bottom:14px; font-weight:600; box-shadow:var(--sombra); }
@@ -356,6 +358,28 @@
       <strong>Zona de emergencia</strong>
       <p class="mut">Si perdiste el teléfono o creés que alguien entró: corta la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde esta página.</p>
       <button class="panic" id="panico" type="button">🛑 PÁNICO: bloquear todo</button>
+      <hr class="em-sep">
+      <strong>¿Y si no tenés el teléfono?</strong>
+      <p class="mut">Generá un código de emergencia y guardalo <strong>fuera del teléfono</strong> (en un gestor de contraseñas o impreso). Con ese código, desde cualquier aparato, entrás a la página de emergencia y ejecutás el mismo pánico. Solo sirve para cortar: no emite ni deja entrar.</p>
+      <p class="mut" id="em-estado"></p>
+      <div id="em-codigo" class="hide">
+        <div class="cod-em" id="em-codigo-txt"></div>
+        <p class="err">Se muestra una sola vez. Copialo y guardalo ahora: si cerrás esta pantalla no se puede volver a ver (hay que generar otro).</p>
+        <p class="row"><button type="button" id="em-copiar">Copiar código</button> <button type="button" id="em-cerrar">Ya lo guardé</button></p>
+        <p class="mut" id="em-url"></p>
+      </div>
+      <p><button type="button" id="em-generar">Generar código de emergencia</button></p>
+      <details class="plegable">
+        <summary>Otras formas de cortar sin Clarita</summary>
+        <div>
+          <p class="mut">Sirven desde cualquier computadora, con tus cuentas:</p>
+          <ol class="mut">
+            <li><strong>Google Cloud:</strong> Seguridad → Administración de claves → llavero «clarita» → la clave de ARCA → su versión → Inhabilitar. Sin esa clave nadie puede firmar para ARCA.</li>
+            <li><strong>ARCA:</strong> con tu clave fiscal, en el Administrador de Relaciones, dar de baja la relación del servicio de facturación electrónica con «clarita».</li>
+            <li><strong>Vercel:</strong> pausar el proyecto desde su configuración. Deja la página fuera de línea. Cambiar <code>CLARITA_SECRETO</code> no cierra las sesiones abiertas: solo impide que entren de nuevo con Google Authenticator.</li>
+          </ol>
+        </div>
+      </details>
     </div>
   </section>
 </main>
@@ -427,6 +451,34 @@ function marcarBloqueada(motivo) {
   $('bloqueo').textContent = 'CLARITA ESTÁ BLOQUEADA — ' + motivo + '. Para volver a usarla hay que desbloquearla fuera de esta página.';
   $('bloqueo').classList.remove('hide'); $('enviar').disabled = true; $('frase').disabled = true;
 }
+
+async function cargarEmergencia() {
+  try {
+    const d = await api('/api/emergencia');
+    $('em-estado').textContent = d.hay ? `Ya tenés un código (generado el ${new Date(d.creado).toLocaleDateString('es-AR')}). Si lo perdiste, generá uno nuevo: el anterior deja de servir.` : 'Todavía no generaste un código de emergencia.';
+    $('em-generar').textContent = d.hay ? 'Generar un código nuevo' : 'Generar código de emergencia';
+    $('em-url').textContent = d.url ? `Página de emergencia: ${d.url}` : '';
+    EM_URL = d.url || ''; EM_HAY = d.hay;
+  } catch (e) { $('em-estado').textContent = e.message; }
+}
+let EM_URL = '', EM_HAY = false;
+$('em-generar').onclick = async () => {
+  if (EM_HAY && !confirm('El código anterior va a dejar de servir. ¿Generar uno nuevo?')) return;
+  try {
+    const d = await api('/api/emergencia/generar', {});
+    $('em-codigo-txt').textContent = d.codigo; $('em-codigo').classList.remove('hide'); $('em-generar').classList.add('hide');
+    $('em-url').textContent = d.url ? `Página de emergencia: ${d.url}` : '';
+  } catch (e) { $('em-estado').className = 'err'; $('em-estado').textContent = e.message; }
+};
+$('em-copiar').onclick = async () => {
+  const txt = $('em-codigo-txt').textContent;
+  try { await navigator.clipboard.writeText(txt); $('em-copiar').textContent = '¡Copiado!'; }
+  catch { const r = document.createRange(); r.selectNodeContents($('em-codigo-txt')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $('em-copiar').textContent = 'Seleccionado: copialo a mano'; }
+};
+$('em-cerrar').onclick = () => {
+  if (!confirm('¿Ya lo guardaste? Después no se puede volver a ver.')) return;
+  $('em-codigo-txt').textContent = ''; $('em-codigo').classList.add('hide'); $('em-generar').classList.remove('hide'); $('em-copiar').textContent = 'Copiar código'; cargarEmergencia();
+};
 
 $('panico').onclick = async () => {
   if (!confirm('¿Bloquear TODO ahora?\n\nSe corta la facturación y se apaga la clave. Para volver a usarla vas a tener que desbloquearla a mano.')) return;
@@ -830,7 +882,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'limites') cargarLimites();
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
-  if (b.dataset.t === 'ficha') api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; });
+  if (b.dataset.t === 'ficha') { cargarEmergencia(); api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; }); }
 });
 // ---------- acceso con passkeys (solo en la versión publicada) ----------
 const b64u = {
