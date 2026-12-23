@@ -45,6 +45,14 @@ def _documento(tipo: str, numero: str) -> tuple[int, int]:
     return tablas.TIPOS_DOC["SIN_IDENTIFICAR"], 0
 
 
+def _clave_tipo(codigo: int) -> str:
+    return {80: "cuit", 86: "cuil", 96: "dni"}.get(codigo, "sin_doc")
+
+
+def _clave_iva(codigo: int) -> str:
+    return next((k for k, (cod, _) in tablas.CONDICIONES_IVA.items() if cod == codigo), "")
+
+
 def _pv_json(p) -> dict:
     return {
         "numero": p["numero"],
@@ -617,6 +625,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 "iva": tablas.CONDICION_POR_CODIGO.get(c.condicion_iva, str(c.condicion_iva)),
                 "email": c.email or "",
                 "apodo": c.apodo or "",
+                "domicilio": c.domicilio or "",
+                "tipo": _clave_tipo(c.doc_tipo),
+                "numero": "" if c.doc_tipo == 99 else str(c.doc_nro),
+                "iva_clave": _clave_iva(c.condicion_iva),
             }
             for c in db.clientes()
         ]
@@ -633,6 +645,26 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         email = str(d.get("email", "")).strip() or None
         dom = str(d.get("domicilio", "")).strip() or None
         c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")))
+        return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
+
+    @app.post("/api/clientes/editar")
+    @api
+    def cliente_editar():
+        d = request.json or {}
+        try:
+            cid = int(d.get("id"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Falta elegir el cliente.") from exc
+        nombre = str(d.get("nombre", "")).strip()
+        if not nombre:
+            raise ValueError("Falta el nombre del cliente.")
+        tipo, nro = _documento(str(d.get("tipo", "sin_doc")), str(d.get("numero", "")))
+        iva, _ = tablas.condicion(str(d.get("iva", "")))
+        c = db.editar_cliente(
+            cid, nombre=nombre, doc_tipo=tipo, doc_nro=nro, condicion_iva=iva,
+            email=str(d.get("email", "")).strip(), domicilio=str(d.get("domicilio", "")).strip(), apodo=str(d.get("apodo", "")),
+        )
+        db.auditar("cliente_editado", f"#{c.id}")
         return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
 
     @app.post("/api/clientes/apodo")

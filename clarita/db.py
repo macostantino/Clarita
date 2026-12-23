@@ -401,10 +401,28 @@ class DB:
         )
         return self.cliente(nuevo)
 
+    def pedidos_abiertos(self, cliente_id: int) -> int:
+        """Pedidos de factura de este cliente que todavía no se emitieron ni se cancelaron."""
+        return self._ejecutar(
+            "SELECT COUNT(*) AS n FROM pedidos WHERE cliente_id = ? AND estado IN ('pendiente', 'confirmado')", (cliente_id,)
+        ).fetchone()["n"]
+
     def editar_cliente(self, cliente_id: int, **campos) -> Cliente:
-        self.cliente(cliente_id)  # avisa si no existe
+        actual = self.cliente(cliente_id)  # avisa si no existe
         permitidos = {"nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio"}
         nuevos = {k: v for k, v in campos.items() if k in permitidos and v is not None}
+        for k in ("email", "domicilio"):          # vacío = borrar el dato
+            if campos.get(k) == "":
+                nuevos[k] = None
+        if "nombre" in nuevos:
+            nuevos["nombre"] = " ".join(str(nuevos["nombre"]).split())
+            if not nuevos["nombre"]:
+                raise ValueError("El nombre no puede quedar vacío.")
+        fiscales = {"nombre", "doc_tipo", "doc_nro", "condicion_iva"}
+        cambia_fiscal = any(k in nuevos and nuevos[k] != getattr(actual, k) for k in fiscales)
+        if cambia_fiscal and self.pedidos_abiertos(cliente_id):
+            raise ValueError("Este cliente tiene un pedido de factura sin confirmar. Confirmalo o cancelalo antes de cambiarle "
+                             "el nombre, el documento o la condición de IVA (así la factura sale con los datos que viste en el mail).")
         if campos.get("apodo") is not None:   # "" borra el apodo; None significa "no tocar"
             nuevos["apodo"] = self._apodo_libre(campos["apodo"], cliente_id)
         if nuevos:
