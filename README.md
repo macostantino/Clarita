@@ -125,6 +125,10 @@ Abrí `config.ini` y completá tus datos (CUIT, nombre, domicilio, inicio de act
 
 ## 3. Cargar clientes
 
+En la página, pestaña **Clientes → Cargar desde el PDF de una factura**: elegís una o varias facturas tuyas (el PDF original de ARCA, por ejemplo de «Comprobantes en línea») y Clarita completa nombre, documento, condición frente al IVA y domicilio. No guarda nada hasta que lo revisás.
+
+Desde la terminal:
+
 ```bash
 # Persona física identificada con DNI
 python -m clarita cliente agregar "Juan Pérez" --dni 30123456 --iva consumidor_final --email juan@mail.com
