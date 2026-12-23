@@ -67,6 +67,12 @@
   .recado.rojo { border-color:color-mix(in srgb, var(--bad) 35%, var(--line)); background:color-mix(in srgb, var(--bad) 8%, var(--card)); }
   .recado.amarillo { border-color:color-mix(in srgb, var(--warn) 35%, var(--line)); background:color-mix(in srgb, var(--warn) 9%, var(--card)); }
   .recado .de { font-size:11.5px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--mut); margin-bottom:4px; }
+  details.plegable { border-top:1px solid var(--line2); margin-top:14px; padding-top:2px; }
+  details.plegable > summary { cursor:pointer; font-weight:700; padding:12px 0; list-style:none; display:flex; align-items:center; gap:10px; }
+  details.plegable > summary::-webkit-details-marker { display:none; }
+  details.plegable > summary::before { content:"+"; flex:none; width:22px; height:22px; border-radius:50%; display:inline-grid; place-items:center; font-weight:800; line-height:1;
+    background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
+  details.plegable[open] > summary::before { content:"–"; }
   .sync { border:1px solid var(--line); border-radius:var(--radio); padding:14px 16px; margin:14px 0; }
   .etiqueta-arca { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; border-radius:99px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
 
@@ -248,6 +254,7 @@
     <div id="login-msg" class="mut"></div>
   </section>
   <div id="bloqueo" class="banner hide"></div>
+  <div id="inicio">
   <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
   <div id="agenda-hoy"></div>
   <div class="card composer">
@@ -263,6 +270,8 @@
   </div>
 
   <div id="res" class="card hide"></div>
+  <div id="avisos-hoy"></div>
+  </div>
 
   <div class="tabs">
     <button data-t="facturas" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1z"/><path d="M9.5 8h5M9.5 12h5"/></svg><span>Facturas</span></button>
@@ -273,7 +282,6 @@
     <button data-t="ficha"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg><span>Mi ficha</span></button>
   </div>
 
-  <div id="avisos-hoy"></div>
   <section id="t-avisos" class="card hide"></section>
   <section id="t-facturas" class="card"></section>
 
@@ -290,8 +298,8 @@
 
   <section id="t-clientes" class="card hide">
     <div id="c-lista"></div>
-    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
-    <strong id="c-titulo">Nuevo cliente</strong>
+    <p id="c-ok" class="good hide"></p>
+    <details class="plegable" id="c-form"><summary id="c-titulo">Agregar un cliente</summary>
     <label>Nombre o razón social</label><input id="c-nombre">
     <label>Apodo (opcional)</label><input id="c-apodo" placeholder="ej: el flaco — para decir «facturale 50.000 al flaco»" autocomplete="off">
     <div class="grid">
@@ -303,6 +311,7 @@
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <button id="c-cancelar" type="button" class="hide">Cancelar</button> <span id="c-msg" class="mut"></span></p>
+    </details>
   </section>
   <section id="t-agenda" class="card hide"></section>
 
@@ -325,8 +334,9 @@
     <div id="fi-disp"></div>
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Puntos de venta por servicio</strong>
-    <p class="mut">Cada servicio tiene su punto de venta. Al escribir «facturale 50.000 a pedro inmobiliario», Clarita usa el del servicio que nombrás; si no nombrás ninguno, el predeterminado.</p>
+    <p class="mut">Cada servicio tiene su punto de venta. Si no nombrás ninguno al pedir una factura, se usa el predeterminado.</p>
     <div id="pv-lista"></div>
+    <details class="plegable" id="pv-form"><summary>Agregar o editar un punto de venta</summary>
     <label>Número de punto de venta</label><input id="pv-num" inputmode="numeric">
     <div class="grid">
       <div><label>Ambiente</label><select id="pv-amb"><option value="homologacion">Homologación (pruebas)</option><option value="produccion">Producción</option></select></div>
@@ -338,6 +348,7 @@
     </div>
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="pv-def" style="width:auto"> Predeterminado de ese ambiente</label>
     <p><button class="main" id="pv-guardar">Guardar punto de venta</button> <span id="pv-msg" class="mut"></span></p>
+    </details>
 
     <div class="emergencia">
       <strong>Zona de emergencia</strong>
@@ -383,7 +394,10 @@ async function api(path, body) {
   if (!r.ok) throw new Error(d.error || ('Error ' + r.status));
   return d;
 }
-function mostrar(nodos) { const r = $('res'); r.replaceChildren(...nodos); r.classList.remove('hide'); }
+function mostrar(nodos) {
+  if ($('inicio').classList.contains('hide')) irA('facturas');   // los resultados se muestran en Facturas: si estás en otra pestaña, te lleva
+  const r = $('res'); r.replaceChildren(...nodos); r.classList.remove('hide');
+}
 
 let META = {};
 async function iniciar() {
@@ -402,6 +416,7 @@ async function iniciar() {
 }
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
+  $('pv').closest('.row').classList.toggle('hide', pvs.length < 2);   // con un solo punto de venta no hay nada que elegir
   const def = pvs.find(p => p.predeterminado);
   $('pv').replaceChildren(el('option', { value:'' }, 'Automático' + (def ? ` (por defecto: ${def.alias || 'PV ' + def.numero})` : '')),
     ...pvs.map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
@@ -487,10 +502,10 @@ function salirDeEdicionCliente() {
   CLIENTE_EDITANDO = null;
   for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
   $('c-tipo').value = 'dni';
-  $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Nuevo cliente';
+  $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Agregar un cliente'; $('c-form').open = false;
 }
 function editarCliente(c) {
-  CLIENTE_EDITANDO = c.id;
+  CLIENTE_EDITANDO = c.id; $('c-ok').classList.add('hide'); $('c-form').open = true;
   $('c-nombre').value = c.nombre; $('c-apodo').value = c.apodo || ''; $('c-tipo').value = c.tipo; $('c-nro').value = c.numero;
   $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || '';
   $('c-guardar').textContent = 'Guardar cambios'; $('c-cancelar').classList.remove('hide'); $('c-titulo').textContent = `Editando a ${c.nombre} (#${c.id})`;
@@ -513,10 +528,10 @@ const pesos = (v) => money(v);
 let EDITANDO = null;
 function cuando(v) { return v.dias < 0 ? `venció hace ${-v.dias} día${v.dias === -1 ? '' : 's'}` : v.dias === 0 ? 'vence hoy' : `vence en ${v.dias} día${v.dias === 1 ? '' : 's'}`; }
 async function prepararAgenda(v) {
-  try { pedirConfirmacion(await api('/api/agenda/preparar', { id:v.id })); window.scrollTo({ top:0, behavior:'smooth' }); }
-  catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
+  try { const d = await api('/api/agenda/preparar', { id:v.id }); irA('facturas'); pedirConfirmacion(d); window.scrollTo({ top:0, behavior:'smooth' }); }
+  catch (e) { alert(e.message); }
 }
-async function accionAgenda(ruta, cuerpo) { try { await api(ruta, cuerpo); } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); } cargarAgenda(); }
+async function accionAgenda(ruta, cuerpo) { try { await api(ruta, cuerpo); } catch (e) { alert(e.message); } cargarAgenda(); }
 async function cargarAgenda() {
   try {
     const a = await api('/api/agenda');
@@ -558,12 +573,12 @@ async function pintarAgenda(a) {
     msg.className = 'mut'; msg.textContent = '';
     try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); EDITANDO = null; cargarAgenda(); }
     catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
-  nodos.push(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), titulo,
+  nodos.push(el('details', { class:'plegable', open:!!EDITANDO }, el('summary', {}, EDITANDO ? 'Editar vencimiento' : 'Agregar un vencimiento'),
     el('label', {}, 'Cliente'), cli,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
     el('label', {}, 'Detalle (opcional)'), det,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
-    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg));
+    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg)));
   box.replaceChildren(...nodos);
 }
 function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
@@ -582,8 +597,7 @@ function infoCategoria() {
       el('div', { class:'mut' }, `Categoría ${c} · servicios`),
       el('div', { class:'big' }, `Hasta ${pesos(tope)} por año`),
       el('div', { class:'mut' }, `Vigente desde ${fecha(l.vigente_desde)} · próxima actualización de ARCA: ${fecha(e.proxima_actualizacion)}.`),
-      el('div', { class:'mut ' + (confirmada ? 'good' : '') }, confirmada ? '✓ Valor confirmado con ARCA.' : 'Valor de referencia: confirmalo en arca.gob.ar (Monotributo → Categorías).')),
-    e.aviso ? el('div', { class:'aviso amarillo' }, '⚠ ' + e.aviso) : '');
+      el('div', { class:'mut ' + (confirmada ? 'good' : '') }, confirmada ? '✓ Valor confirmado con ARCA.' : 'Valor de referencia: confirmalo en arca.gob.ar (Monotributo → Categorías).')));
 }
 async function fichaLimites() {
   try {
@@ -599,12 +613,13 @@ async function fichaLimites() {
 function ajustesNodos(l) {
   const caja = el('div', { style:'margin-top:14px' });
   caja.append(el('strong', {}, 'Facturación fuera de Clarita'),
-    el('p', { class:'mut' }, 'ARCA cuenta TODO lo que emitiste. Acá cargás lo facturado antes de usar Clarita (por mes) y las notas de crédito, que van en negativo. Cargá solo lo que Clarita no emitió, para no contar dos veces.'));
+    el('p', { class:'mut' }, 'Lo facturado antes de Clarita o fuera de ella (y las notas de crédito, en negativo). Se suma a tus límites.'));
   for (const a of l.ajustes) caja.append(el('div', { class:'item' }, el('div', {}, `${a.mes} · ${pesos(a.importe)}`, el('div', { class:'mut' }, a.nota)),
     el('button', { type:'button', onclick:async () => { await api('/api/limites/ajuste/borrar', { id:a.id }); cargarLimites(); } }, 'Borrar')));
   const mes = el('input', { type:'month' }), imp = el('input', { inputmode:'decimal', placeholder:'ej: 4.500.000 o -1.620.000' }), nota = el('input', { placeholder:'nota (opcional)' }), msg = el('span', { class:'mut' });
   const ok = el('button', { class:'main', onclick:async () => { msg.className = 'mut'; msg.textContent = ''; try { await api('/api/limites/ajuste', { mes:mes.value, importe:imp.value, nota:nota.value }); cargarLimites(); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Agregar');
-  caja.append(el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Mes'), mes), el('div', {}, el('label', {}, 'Importe'), imp)), el('label', {}, 'Nota'), nota, el('p', {}, ok, ' ', msg));
+  caja.append(el('details', { class:'plegable' }, el('summary', {}, 'Cargar facturación de fuera de Clarita'),
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Mes'), mes), el('div', {}, el('label', {}, 'Importe'), imp)), el('label', {}, 'Nota'), nota, el('p', {}, ok, ' ', msg)));
   return caja;
 }
 async function cargarLimites() {
@@ -630,9 +645,9 @@ async function cargarLimites() {
       el('div', { class:'mut', style:'margin-top:10px' }, `Verde: menos del ${Math.round(l.umbrales.verde_hasta * 100)}% · Amarillo: hasta ${Math.round(l.umbrales.amarillo_hasta * 100)}% · Rojo: ${Math.round(l.umbrales.amarillo_hasta * 100)}% o más.`));
     nodos.push(syncNodos(l.sync, l.ambiente));
     nodos.push(ajustesNodos(l));
-    const ent = {}; const form = el('div', { style:'margin-top:14px' });
+    const ent = {}; const form = el('details', { class:'plegable' }, el('summary', {}, 'Editar los topes anuales'));
     const vig = el('input', { type:'date', value:l.vigente_desde });
-    form.append(el('strong', {}, 'Topes anuales (servicios)'),
+    form.append(
       el('p', { class:'mut' }, `Vigentes desde ${fecha(l.vigente_desde)}. ${l.escala_editada ? 'Cargados por vos.' : 'Valores de referencia tomados de sitios secundarios, NO de ARCA: confirmalos en arca.gob.ar y corregilos acá si difieren.'}`));
     const g = el('div', { class:'grid' });
     for (const c of Object.keys(l.topes)) { ent[c] = el('input', { inputmode:'decimal', value:l.topes[c] }); g.append(el('div', {}, el('label', {}, 'Categoría ' + c), ent[c])); }
@@ -686,6 +701,7 @@ function pintarBandeja() {
 function abrirAvisos() {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
   for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== 'avisos');
+  $('inicio').classList.add('hide');
   pintarBandeja(); $('t-avisos').scrollIntoView({ behavior:'smooth', block:'start' });
 }
 $('campana').onclick = abrirAvisos;
@@ -715,18 +731,19 @@ function syncNodos(s, ambiente) {
     try { const r = await api('/api/sync', { forzar:true }); await cargarLimites(); cargarFacturas(); cargarAvisos(); if (r.error) alert(r.error); }
     catch (e) { alert(e.message); btn.disabled = false; btn.textContent = 'Sincronizar ahora'; }
   };
-  return el('div', { class:'sync' }, el('strong', {}, 'Sincronización con ARCA'),
-    el('p', { class:'mut', style:'margin:4px 0 8px' }, 'Clarita le pregunta a ARCA qué facturas hay autorizadas en tus puntos de venta de web service y trae las que le faltan, así los topes están al día sin que cargues nada. Es solo lectura.'),
-    msg,
+  return el('div', { class:'sync' }, el('strong', {}, 'Sincronización con ARCA'), el('div', { style:'height:4px' }), msg,
     ...(s.errores || []).map(e => el('div', { class:'aviso amarillo', style:'font-weight:500' }, '⚠ ' + e)),
-    el('p', { class:'mut', style:'margin:8px 0 0' }, 'No ve lo emitido desde «Comprobantes en línea» de la web de ARCA: esos puntos de venta no están disponibles por web service.'),
     ambiente !== 'produccion' ? el('div', { class:'mut' }, 'Estás en pruebas: lo que trae es de homologación y no cuenta para tus topes.') : '',
-    el('p', { style:'margin:10px 0 0' }, btn));
+    el('p', { style:'margin:10px 0 0' }, btn),
+    el('details', { class:'plegable' }, el('summary', {}, 'Qué trae y qué no'),
+      el('p', { class:'mut', style:'margin:0 0 6px' }, 'Pregunta a ARCA qué facturas hay autorizadas en tus puntos de venta de web service y trae las que le faltan. Es solo lectura.'),
+      el('p', { class:'mut', style:'margin:0' }, 'No ve lo emitido desde «Comprobantes en línea» de la web de ARCA: esos puntos de venta no están disponibles por web service.')));
 }
 
 let PVS = [];
 function limpiarPV() { for (const i of ['pv-num', 'pv-alias', 'pv-cod', 'pv-nom']) $(i).value = ''; $('pv-def').checked = false; }
 function editarPV(p) {
+  $('pv-form').open = true;
   $('pv-num').value = p.numero; $('pv-amb').value = p.ambiente; $('pv-alias').value = p.alias || '';
   $('pv-cod').value = p.actividad_codigo || ''; $('pv-nom').value = p.actividad_nombre || ''; $('pv-def').checked = !!p.predeterminado;
   $('pv-msg').className = 'mut'; $('pv-msg').textContent = `Editando el punto de venta ${p.numero}. Guardá para aplicar los cambios.`;
@@ -784,7 +801,7 @@ $('c-guardar').onclick = async () => {
     const editando = CLIENTE_EDITANDO;
     const d = await api(editando ? '/api/clientes/editar' : '/api/clientes', editando ? { id:editando, ...cuerpo } : cuerpo);
     salirDeEdicionCliente();
-    m.className = 'good'; m.textContent = editando ? `Cambios guardados: ${d.nombre}` : `Guardado: ${d.nombre}`;
+    m.textContent = ''; const ok = $('c-ok'); ok.textContent = editando ? `Cambios guardados: ${d.nombre}` : `Guardado: ${d.nombre}`; ok.classList.remove('hide');
     cargarClientes();
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
@@ -799,7 +816,8 @@ $('r-ver').onclick = async () => {
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
   for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
-  $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
+  $('inicio').classList.toggle('hide', b.dataset.t !== 'facturas');   // el cuadro de facturar y los avisos son solo de Facturas
+  if (b.dataset.t === 'facturas') window.scrollTo({ top:0, behavior:'smooth' }); else $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
@@ -839,7 +857,7 @@ function ocultarApp() {
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
   $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
-  $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren();
+  $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren(); $('inicio').classList.add('hide');
 }
 function pantallaSinConexion(e) {
   ocultarApp();

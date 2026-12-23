@@ -1861,3 +1861,18 @@ def test_reloj_usa_la_hora_de_argentina_y_no_la_del_servidor():
     esperado = (ahora_utc - timedelta(hours=3)).replace(tzinfo=None)
     assert abs((reloj.ahora() - esperado).total_seconds()) < 5
     assert reloj.hoy() == reloj.ahora().date()
+
+
+def test_cada_menu_muestra_solo_lo_suyo():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    inicio = html[html.index('<div id="inicio">'):html.index('<div class="tabs">')]
+    # el cuadro de facturar, el aviso de la agenda y los avisos viven juntos, en un bloque que solo muestra Facturas
+    for pieza in ('id="f"', 'id="agenda-hoy"', 'id="res"', 'id="avisos-hoy"', 'id="chip-lim"'):
+        assert pieza in inicio, pieza
+    assert "$('inicio').classList.toggle('hide', b.dataset.t !== 'facturas')" in html
+    # los formularios que casi no se usan arrancan plegados
+    for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Agregar un vencimiento'):
+        assert pieza in html, pieza
+    assert html.count('class="plegable"') + html.count("class:'plegable'") >= 5
+    # lo que se muestra desde otra pestaña (resultados, pánico) te lleva a Facturas en vez de quedar escondido
+    assert "irA('facturas');   // los resultados se muestran en Facturas" in html
