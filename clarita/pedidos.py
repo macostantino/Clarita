@@ -52,7 +52,7 @@ def pedir(
     cliente = db.buscar_cliente(cliente_texto)
     importe = parsear_monto(monto)
     # El punto de venta se elige por servicio: el indicado, el que nombra la frase, o el predeterminado.
-    pv = ficha.elegir_punto_venta(db, cfg, punto_venta, texto)
+    pv = ficha.elegir_punto_venta(db, cfg, punto_venta, texto, cliente_pv=cliente.punto_venta)
     sg = cfg.seguridad
     if importe > Decimal(str(sg.tope_por_factura)):
         raise PedidoError(f"El importe supera el tope por factura ({sg.tope_por_factura:,.0f}).")

@@ -111,6 +111,7 @@ def como_json(db, item, hoy: date) -> dict:
         "dias": (v - hoy).days,  # negativo = ya venció
         "ultima": item["ultima"] or "",
         "estado": estado(item, hoy),
+        "cliente_bloqueado": cliente.bloqueado,
     }
 
 
