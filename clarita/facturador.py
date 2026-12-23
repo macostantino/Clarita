@@ -95,7 +95,7 @@ class Facturador:
         if concepto in (2, 3):
             desde = desde or fecha.replace(day=1)
             hasta = hasta or fecha
-            vto = max(fecha, hasta) + timedelta(days=cfg.dias_vto_pago)
+            vto = fecha + timedelta(days=cfg.dias_vto_pago)
         else:
             desde = hasta = vto = None
         pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta)

@@ -2129,3 +2129,23 @@ def test_web_icono_para_el_iphone(web):
     c = web[0]
     r = c.get("/apple-touch-icon.png", base_url="http://127.0.0.1:8765")
     assert r.status_code == 200 and r.data.startswith(b"\x89PNG")
+
+
+def test_pdf_tiene_el_formato_del_modelo_y_el_detalle_entero(tmp_path):
+    from pypdf import PdfReader
+
+    from clarita import pdf
+
+    detalle = ("Configuración remota de servicios de respaldo en nube en clientes R. Allemanni, G Vidart y Dosisur. "
+               "10 Asistencias remotas en clientes varios")
+    ruta = pdf.generar(pdf.DatosPDF(
+        emisor_cuit=20123456786, emisor_nombre="MARCO EJEMPLO", emisor_domicilio="Calle 1", emisor_condicion="Responsable Monotributo",
+        emisor_iibb="123", emisor_inicio="01/08/2023", punto_venta=4, numero=21, fecha=date(2026, 7, 24), concepto=2,
+        cliente_nombre="CLIENTE EJEMPLO", cliente_doc_tipo=80, cliente_doc_nro=27111222334, cliente_condicion=1,
+        cliente_domicilio="Calle 2", descripcion=detalle, importe=Decimal("2650000"), cae="76000000000000", cae_vto=date(2026, 8, 3),
+    ), tmp_path / "f.pdf")
+    texto = " ".join(PdfReader(ruta).pages[0].extract_text().split())
+    for esperado in ("Razón Social:", "Código", "U. Medida", "otras", "% Bonif", "Imp. Bonif.", "2650000,00", "20123456786"):
+        assert esperado in texto
+    for palabra in detalle.split():
+        assert palabra in texto

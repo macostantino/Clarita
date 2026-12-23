@@ -172,7 +172,7 @@ python -m clarita facturas                          # últimas facturas emitidas
 ```
 
 - El cliente se busca por nombre (o parte, sin importar acentos), documento o `#id`.
-- Para servicios, el período facturado es por defecto del 1° del mes a hoy, y el vencimiento de pago es hoy + `dias_vto_pago`.
+- Para servicios, el período facturado es por defecto del 1° del mes a hoy, y el vencimiento de pago es la fecha de emisión (se puede correr con `dias_vto_pago`).
 - El PDF queda en `facturas/`.
 
 ## 4 bis. Resúmenes y pedidos con confirmación por código

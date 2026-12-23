@@ -135,7 +135,7 @@ def cargar(ruta: str | Path = "config.ini") -> Config:
             clave=p(a["clave"]),
             concepto=concepto,
             descripcion=f.get("descripcion", "Servicios profesionales"),
-            dias_vto_pago=int(f.get("dias_vto_pago", "10")),
+            dias_vto_pago=int(f.get("dias_vto_pago", "0")),
             base_de_datos=p(r.get("base_de_datos", "data/clarita.db")),
             carpeta_pdf=p(r.get("carpeta_pdf", "facturas")),
             email=email,
@@ -213,7 +213,7 @@ def desde_entorno(env=None, carpeta: str | Path = "/tmp/clarita") -> tuple[Confi
             clave=clave,
             concepto=2,
             descripcion=env.get("CLARITA_DESCRIPCION", "Servicios profesionales"),
-            dias_vto_pago=int(env.get("CLARITA_DIAS_VTO_PAGO", "10")),
+            dias_vto_pago=int(env.get("CLARITA_DIAS_VTO_PAGO", "0")),
             base_de_datos=carpeta / "clarita.db",
             carpeta_pdf=carpeta / "facturas",
             email=Email(
