@@ -1648,7 +1648,7 @@ class WSFEFalso:
         if d is None:
             return None
         fecha, importe, doc_tipo, doc_nro = d
-        return Comprobante(tipo, pv, numero, fecha, importe, doc_tipo, doc_nro, 2, f"CAE{numero}", date(2027, 1, 31))
+        return Comprobante(tipo, pv, numero, fecha, importe, doc_tipo, doc_nro, 2, f"7000000000{numero:04d}", date(2027, 1, 31))
 
 
 def test_sincronizar_trae_lo_que_falta_y_no_duplica(pedidos_env):
@@ -1876,3 +1876,105 @@ def test_cada_menu_muestra_solo_lo_suyo():
     assert html.count('class="plegable"') + html.count("class:'plegable'") >= 5
     # lo que se muestra desde otra pestaña (resultados, pánico) te lleva a Facturas en vez de quedar escondido
     assert "irA('facturas');   // los resultados se muestran en Facturas" in html
+
+
+# --- reimprimir y descargar ---
+def _factura_importada(db, cfg, tipo=11, numero=5, importe=150000.0):
+    ficha.sembrar(cfg, db)
+    cli = db.agregar_cliente("Acme Ñandú SA", 80, 30711111118, 5)
+    return db.registrar_factura(cliente_id=cli.id, ambiente=cfg.ambiente, fecha="2026-12-01", punto_venta=3, tipo_cbte=tipo, numero=numero,
+                                importe=importe, concepto=2, descripcion=None, cae="70123456789012", cae_vto="2027-01-10", pdf=None, origen="arca")
+
+
+def test_reimprimir_factura_importada_se_rearma_con_los_datos_de_arca(pedidos_env):
+    from clarita import reimpresion
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    fid = _factura_importada(f.db, cfg)
+    datos = reimpresion.pdf_de_factura(cfg, f.db, f.db.factura(fid))
+    assert datos.startswith(b"%PDF") and b"Factura C 00003-00000005" in datos
+    assert reimpresion.nombre_archivo(f.db, f.db.factura(fid)) == "Factura C 00003-00000005 - Acme Ñandú SA (prueba).pdf"
+
+
+def test_reimprimir_una_nota_de_credito_dice_que_todavia_no_se_puede(pedidos_env):
+    from clarita import reimpresion
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    fid = _factura_importada(f.db, cfg, tipo=13, numero=1, importe=-20000.0)
+    with pytest.raises(reimpresion.ReimpresionError, match="solo se pueden reimprimir facturas C"):
+        reimpresion.pdf_de_factura(cfg, f.db, f.db.factura(fid))
+
+
+def test_reimprimir_factura_emitida_por_clarita_entrega_el_original_guardado(pedidos_env):
+    from clarita import reimpresion
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    cli = f.db.clientes()[0]
+    fid = f.db.registrar_factura(cliente_id=cli.id, ambiente="homologacion", fecha="2026-12-22", punto_venta=1, tipo_cbte=11, numero=77,
+                                 importe=1.0, concepto=2, descripcion="x", cae="1", cae_vto="2027-12-31", pdf="/no/existe.pdf", pdf_datos=b"%PDF-1.4 original")
+    assert reimpresion.pdf_de_factura(cfg, f.db, f.db.factura(fid)) == b"%PDF-1.4 original"
+    # si el archivo se perdió, igual se puede volver a armar
+    fid2 = f.db.registrar_factura(cliente_id=cli.id, ambiente="homologacion", fecha="2026-12-22", punto_venta=1, tipo_cbte=11, numero=78,
+                                  importe=2.0, concepto=2, descripcion="x", cae="2", cae_vto="2027-12-31", pdf="/no/existe.pdf")
+    assert reimpresion.pdf_de_factura(cfg, f.db, f.db.factura(fid2)).startswith(b"%PDF")
+
+
+def test_web_ver_y_descargar_pdf(web):
+    c, post, f, cfg = web
+    fid = _factura_importada(f.db, cfg)
+    base = "http://127.0.0.1:8765"
+    ver = c.get(f"/factura/{fid}.pdf", base_url=base)
+    assert ver.status_code == 200 and ver.mimetype == "application/pdf" and ver.headers["Content-Disposition"].startswith("inline;")
+    bajar = c.get(f"/factura/{fid}.pdf?descargar=1", base_url=base)
+    cab = bajar.headers["Content-Disposition"]
+    assert cab.startswith("attachment;") and 'filename="Factura C 00003-00000005 - Acme Nandu SA (prueba).pdf"' in cab
+    assert "filename*=UTF-8''Factura%20C%2000003-00000005%20-%20Acme%20%C3%91and%C3%BA%20SA%20%28prueba%29.pdf" in cab
+    nc = _factura_importada(f.db, cfg, tipo=13, numero=2, importe=-5.0)
+    r = c.get(f"/factura/{nc}.pdf", base_url=base)
+    assert r.status_code == 422 and "solo se pueden reimprimir facturas C" in r.get_data(as_text=True)
+    assert c.get("/factura/99999.pdf", base_url=base).status_code == 404
+    lista = {x["id"]: x for x in c.get("/api/facturas", base_url=base).get_json()}
+    assert lista[fid]["tipo"] == 11 and lista[nc]["tipo"] == 13
+
+
+def test_pagina_ofrece_ver_y_descargar_las_facturas():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "?descargar=1" in html and "'Descargar'" in html and "function enlacesFactura" in html
+
+
+def test_web_pdf_que_no_se_puede_armar_dice_que_paso_y_queda_anotado(web):
+    c, post, f, cfg = web
+    fid = _factura_importada(f.db, cfg)
+    f.db._ejecutar("UPDATE facturas SET cae = 'no-es-un-numero' WHERE id = ?", (fid,))
+    f.db.con.commit()
+    r = c.get(f"/factura/{fid}.pdf?descargar=1", base_url="http://127.0.0.1:8765")
+    assert r.status_code == 500 and r.mimetype == "text/plain" and "No pude armar el PDF" in r.get_data(as_text=True)
+    assert any(a["evento"] == "pdf_error" for a in f.db.auditoria())
+
+
+def test_el_qr_de_la_factura_se_lee_y_dice_lo_que_pide_arca(tmp_path):
+    """Se renderiza el PDF y se lee el QR como lo haría un celular. Necesita opencv y pdftoppm: si no están, se salta."""
+    import base64
+    import json
+    import shutil
+    import subprocess
+    from decimal import Decimal
+    from urllib.parse import parse_qs, urlparse
+
+    cv2 = pytest.importorskip("cv2")
+    if not shutil.which("pdftoppm"):
+        pytest.skip("falta pdftoppm")
+    d = pdf.DatosPDF(
+        emisor_cuit=20217031924, emisor_nombre="Marco Costantino", emisor_domicilio="Entre Ríos 118", emisor_condicion="Responsable Monotributo",
+        emisor_iibb="Exento", emisor_inicio="01/08/2023", punto_venta=3, numero=12, fecha=date(2026, 12, 22), concepto=2,
+        cliente_nombre="Inmobiliaria del Sur S.R.L.", cliente_doc_tipo=80, cliente_doc_nro=30711111118, cliente_condicion=1, cliente_domicilio="Av. Roca 100",
+        descripcion="Alquiler", importe=Decimal("350000"), cae="70123456789012", cae_vto=date(2027, 1, 3),
+        servicio_desde=date(2026, 12, 1), servicio_hasta=date(2026, 12, 31), vto_pago=date(2027, 1, 10))
+    pdf.generar(d, tmp_path / "f.pdf")
+    subprocess.run(["pdftoppm", "-r", "200", "-png", str(tmp_path / "f.pdf"), str(tmp_path / "p")], check=True)
+    img = cv2.imread(str(next(tmp_path.glob("p-*.png"))))
+    texto, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+    assert texto.startswith("https://www.afip.gob.ar/fe/qr/?p=")
+    datos = json.loads(base64.b64decode(parse_qs(urlparse(texto).query)["p"][0]))
+    assert datos == {"ver": 1, "fecha": "2026-12-22", "cuit": 20217031924, "ptoVta": 3, "tipoCmp": 11, "nroCmp": 12, "importe": 350000.0,
+                     "moneda": "PES", "ctz": 1, "tipoDocRec": 80, "nroDocRec": 30711111118, "tipoCodAut": "E", "codAut": 70123456789012}
