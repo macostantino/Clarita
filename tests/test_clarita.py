@@ -1540,7 +1540,84 @@ def test_el_javascript_de_la_pagina_no_tiene_errores_de_sintaxis(tmp_path):
 
 def test_pantalla_de_ingreso_no_deja_tarjetas_vacias():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
-    ingreso = html[html.index("function pantallaIngreso"):]
-    ingreso = ingreso[: ingreso.index("function ", 20)]
-    assert "querySelector('header').classList.add('hide')" in ingreso and 'section[id^=\\"t-\\"]' in ingreso or "section[id^=" in ingreso
+    ocultar = html[html.index("function ocultarApp"):]
+    ocultar = ocultar[: ocultar.index("function ", 20)]
+    assert "querySelector('header').classList.add('hide')" in ocultar and "section[id^=" in ocultar
     assert ".badge:empty { display:none; }" in html
+
+
+# --- conexión a la base que se duerme (Neon) y pantalla que no muestra la app sin poder verificar la sesión ---
+class _ConFalsa:
+    """Imita una conexión de psycopg: falla las veces que se le pida y cuenta lo que le llega."""
+
+    def __init__(self, fallas=0, tipo="OperationalError"):
+        self.fallas, self.tipo, self.sql, self.cerrada, self.rollbacks = fallas, tipo, [], False, 0
+        self.closed = False
+        self.broken = False
+
+    def execute(self, sql, params=()):
+        self.sql.append(sql)
+        if self.fallas:
+            self.fallas -= 1
+            self.closed = True
+            raise type(self.tipo, (Exception,), {})("the connection is lost")
+        return self
+
+    def rollback(self):
+        self.rollbacks += 1
+        if self.closed:
+            raise type("OperationalError", (Exception,), {})("the connection is lost")   # con la conexión muerta, el rollback también falla
+
+    def close(self):
+        self.cerrada = True
+
+    def fetchone(self):
+        return {"n": 1}
+
+
+def _db_pg_falsa(conexiones):
+    from clarita.db import DB
+
+    db = DB.__new__(DB)
+    db.pg, db._destino, db.nuevas = True, "postgresql://x", list(conexiones)
+    db.con = db.nuevas.pop(0)
+    db._conectar_pg = lambda: db.nuevas.pop(0)
+    return db
+
+
+def test_revivir_reabre_la_conexion_dormida_y_no_toca_la_sana():
+    sana = _db_pg_falsa([_ConFalsa()])
+    assert sana.revivir() is False and sana.con.sql == ["SELECT 1"]
+    dormida = _db_pg_falsa([_ConFalsa(fallas=1), _ConFalsa()])
+    vieja = dormida.con
+    assert dormida.revivir() is True and dormida.con is not vieja and vieja.cerrada      # cerró la vieja y abrió otra
+    from clarita.db import DB
+
+    sqlite = DB(":memory:")
+    assert sqlite.revivir() is False                                                       # con SQLite no hace nada
+
+
+def test_una_lectura_con_la_conexion_muerta_se_reintenta_pero_una_escritura_no():
+    db = _db_pg_falsa([_ConFalsa(fallas=1), _ConFalsa()])
+    assert db._ejecutar("SELECT * FROM x WHERE id = ?", (1,)) is db.con                    # se reconectó y repitió la lectura
+    assert db.con.sql == ["SELECT * FROM x WHERE id = %s"]
+    db = _db_pg_falsa([_ConFalsa(fallas=1), _ConFalsa()])
+    with pytest.raises(Exception, match="connection is lost"):                              # el error real sale, no el del rollback
+        db._ejecutar("INSERT INTO x (a) VALUES (?)", (1,))
+    assert len(db.nuevas) == 1                                                              # y no se reconectó para repetir la escritura
+
+
+def test_la_web_avisa_si_la_base_no_responde_en_vez_de_romperse(web, monkeypatch):
+    c, post, f, cfg = web
+    monkeypatch.setattr(f.db, "revivir", lambda: (_ for _ in ()).throw(RuntimeError("sin conexión")))
+    r = c.get("/api/meta", base_url="http://127.0.0.1:8765")
+    assert r.status_code == 503 and "base de datos no responde" in r.get_json()["error"]
+
+
+def test_en_la_nube_sin_poder_verificar_la_sesion_no_se_muestra_la_app():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    arrancar = html[html.index("async function arrancar"):]
+    arrancar = arrancar[: arrancar.index("$('salir').onclick")]
+    assert "TOKEN === 'nube'" in arrancar and "pantallaSinConexion(fallo)" in arrancar
+    assert arrancar.index("pantallaSinConexion") < arrancar.index("await iniciar()")        # corta ANTES de cargar la app
+    assert "Reintentar" in html
