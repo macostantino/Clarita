@@ -32,6 +32,7 @@ class Resultado:
     mail_enviado_a: list[str]
     observaciones: list[tuple[str, str]]
     punto_venta: int = 0
+    mail_error: str | None = None     # la factura salió bien pero el mail no se pudo mandar
 
 
 def parsear_monto(texto: str | int | float | Decimal) -> Decimal:
@@ -164,19 +165,27 @@ class Facturador:
             pdf_datos=Path(ruta_pdf).read_bytes(),  # copia en la base: en la nube no hay disco permanente
         )
         enviados: list[str] = []
+        mail_error = None
         if enviar_mail and cfg.email.habilitado:
-            enviados = [cfg.email.enviar_a]
+            destinos = [cfg.email.enviar_a]
             if cfg.email.enviar_al_cliente and cliente.email:
-                enviados.append(cliente.email)
-            mailer.enviar(
-                cfg.email,
-                enviados,
-                f"Factura C {pv:05d}-{numero:08d} - {emisor.razon_social}",
-                f"Hola {cliente.nombre},\n\nTe adjunto la Factura C N° {pv:05d}-{numero:08d} "
-                f"por {pdf.pesos(importe)}.\n\nSaludos,\n{emisor.razon_social}\n",
-                ruta_pdf,
-            )
-        return Resultado(cliente, numero, importe, aut.cae, aut.cae_vto, ruta_pdf, enviados, aut.observaciones, pv)
+                destinos.append(cliente.email)
+            # La factura ya está autorizada por ARCA y guardada: un problema con el mail NO puede hacerla pasar por fallida
+            # (el que factura reintentaría y emitiría otra). Se avisa aparte.
+            try:
+                mailer.enviar(
+                    cfg.email,
+                    destinos,
+                    f"Factura C {pv:05d}-{numero:08d} - {emisor.razon_social}",
+                    f"Hola {cliente.nombre},\n\nTe adjunto la Factura C N° {pv:05d}-{numero:08d} "
+                    f"por {pdf.pesos(importe)}.\n\nSaludos,\n{emisor.razon_social}\n",
+                    ruta_pdf,
+                )
+                enviados = destinos
+            except Exception as exc:
+                mail_error = str(exc)[:300]
+                self.db.auditar("mail_error", f"factura {pv:05d}-{numero:08d}: {mail_error}")
+        return Resultado(cliente, numero, importe, aut.cae, aut.cae_vto, ruta_pdf, enviados, aut.observaciones, pv, mail_error)
 
     def _autorizar_seguro(self, pedido: PedidoFactura) -> Autorizacion:
         """Si se corta la conexión después de enviar, verifica si ARCA llegó a autorizar."""

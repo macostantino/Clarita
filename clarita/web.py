@@ -552,6 +552,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "cae": str(r.cae),
             "factura_id": fila["id"],
             "observaciones": [f"[{c}] {m}" for c, m in r.observaciones],
+            "aviso_mail": (f"La factura salió bien, pero no pude mandar el mail: {r.mail_error}" if r.mail_error else "")
         }
 
     @app.get("/api/ficha")

@@ -2455,3 +2455,38 @@ def test_pagina_resalta_el_punto_de_venta_al_confirmar():
         assert pieza in cuerpo, pieza
     for css in (".pv-destacado {", ".pv-destacado.ojo", ".pv-valor", ".pv-nombre"):
         assert css in html, css
+
+
+# --- un mail que falla no puede tirar abajo una factura ya autorizada ---
+def test_si_falla_el_mail_la_factura_igual_queda_emitida(web, monkeypatch):
+    from clarita import mailer
+
+    c, post, f, cfg = web
+
+    def sin_clave(*a, **k):
+        raise mailer.MailError("Falta la variable de entorno RESEND_API_KEY (la clave de API de Resend).")
+
+    monkeypatch.setattr("clarita.mailer.enviar", sin_clave)
+    d = post("/api/decir", {"frase": "facturale 50000 a jose"}).get_json()
+    r = post("/api/confirmar", {"pedido": d["pedido"]})
+    assert r.status_code == 200, r.get_json()
+    r = r.get_json()
+    assert r["numero"].endswith("-00000042") and r["cae"]
+    assert "salió bien" in r["aviso_mail"] and "RESEND_API_KEY" in r["aviso_mail"]
+    assert f.db.pedido(d["pedido"])["estado"] == "emitido"                 # no «fallido»: la factura existe
+    assert len(f.db.facturas()) == 1
+    assert "mail_error" in [a["evento"] for a in f.db.auditoria(10)]
+    # reintentar no emite una segunda factura
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400
+    assert len(f.db.facturas()) == 1
+
+
+def test_sin_problema_de_mail_no_hay_aviso(web):
+    c, post, f, cfg = web
+    d = post("/api/decir", {"frase": "facturale 50000 a jose"}).get_json()
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).get_json()["aviso_mail"] == ""
+
+
+def test_pagina_muestra_el_aviso_del_mail():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "r.aviso_mail" in html

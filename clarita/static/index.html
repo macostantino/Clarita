@@ -573,6 +573,7 @@ function pedirConfirmacion(d) {
       mostrar([el('div', { class:'big good' }, `Factura ${r.numero} autorizada`),
         el('div', { class:'mut' }, `${d.cliente} · ${money(d.importe)} · CAE ${r.cae}`),
         ...r.observaciones.map(o => el('div', { class:'mut' }, 'Obs. ARCA ' + o)),
+        r.aviso_mail ? el('div', { class:'aviso amarillo' }, '✉ ' + r.aviso_mail) : '',
         el('p', {}, el('a', { href:`/factura/${r.factura_id}.pdf`, target:'_blank' }, 'Abrir PDF'))]);
       $('frase').value = ''; cargarFacturas(); cargarLimites(); cargarAgenda();
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
