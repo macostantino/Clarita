@@ -2129,3 +2129,54 @@ def test_web_icono_para_el_iphone(web):
     c = web[0]
     r = c.get("/apple-touch-icon.png", base_url="http://127.0.0.1:8765")
     assert r.status_code == 200 and r.data.startswith(b"\x89PNG")
+
+
+# --- resumen: buscador de clientes (elegir o escribir para aproximar) ---
+def _clientes_para_resumen(f, cfg):
+    ficha.sembrar(cfg, f.db)
+    ids = {}
+    for nombre, doc, apodo in (("Ana Pérez", 20111111112, None), ("Ana María Gómez", 20222222223, "anita"), ("Pedro Díaz", 20333333334, "el flaco")):
+        c = f.db.agregar_cliente(nombre, 80, doc, 5)
+        if apodo:
+            f.db._ejecutar("UPDATE clientes SET apodo = ? WHERE id = ?", (apodo, c.id)); f.db.con.commit()
+        ids[nombre] = c.id
+    for i, (nombre, importe) in enumerate((("Ana Pérez", 1000.0), ("Ana María Gómez", 2000.0), ("Pedro Díaz", 4000.0)), start=1):
+        f.db.registrar_factura(cliente_id=ids[nombre], ambiente=cfg.ambiente, fecha="2026-12-10", punto_venta=1, tipo_cbte=11, numero=i,
+                               importe=importe, concepto=2, descripcion=None, cae=f"7000000000000{i}", cae_vto="2027-01-10", pdf=None)
+    return ids
+
+
+def test_buscar_clientes_devuelve_todos_los_que_coinciden(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    ids = _clientes_para_resumen(f, cfg)
+    nombres = lambda t: sorted(c.nombre for c in f.db.buscar_clientes(t))  # noqa: E731
+    assert nombres("ana") == ["Ana María Gómez", "Ana Pérez"] and nombres("ANA MARIA") == ["Ana María Gómez"]
+    assert "Ana Pérez" in nombres("perez") and nombres("ana perez") == ["Ana Pérez"]   # el entorno de prueba ya trae a un José Pérez
+    assert nombres("flaco") == ["Pedro Díaz"] and nombres("anita") == ["Ana María Gómez"]
+    assert nombres("2022222") == ["Ana María Gómez"] and nombres("#%d" % ids["Pedro Díaz"]) == ["Pedro Díaz"]
+    assert nombres("zzz") == [] and set(ids) <= set(nombres(""))
+
+
+def test_web_resumen_por_texto_aproximado_suma_a_todos_los_que_coinciden(web):
+    c, post, f, cfg = web
+    ids = _clientes_para_resumen(f, cfg)
+    base = {"desde": "2026-12-01", "hasta": "2026-12-31"}
+    todos = post("/api/resumen", base).get_json()
+    assert todos["cantidad"] == 3 and todos["total"] == "7000.00" and todos["filtro"] is None
+    anas = post("/api/resumen", {**base, "cliente": "ana"}).get_json()
+    assert anas["cantidad"] == 2 and anas["total"] == "3000.00" and "2 clientes coinciden con «ana»" in anas["filtro"]
+    assert {x["cliente"] for x in anas["por_cliente"]} == {"Ana Pérez", "Ana María Gómez"}
+    uno = post("/api/resumen", {**base, "cliente": "pedro"}).get_json()
+    assert uno["total"] == "4000.00" and uno["filtro"] is None
+    # elegido de la lista: manda el id, aunque el texto sea ambiguo
+    elegido = post("/api/resumen", {**base, "cliente": "ana", "cliente_ids": [ids["Ana Pérez"]]}).get_json()
+    assert elegido["total"] == "1000.00" and [x["cliente"] for x in elegido["por_cliente"]] == ["Ana Pérez"]
+    sin = post("/api/resumen", {**base, "cliente": "nadie"})
+    assert sin.status_code == 400 and "No encontré ningún cliente" in sin.get_json()["error"]
+    assert post("/api/resumen", {**base, "cliente_ids": [99999]}).status_code == 400
+
+
+def test_pagina_resumen_tiene_buscador_de_clientes():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('role="combobox"', 'id="r-sug"', "function sugerencias", "cliente_ids: R_SEL ? [R_SEL] : null", "d.filtro"):
+        assert pieza in html, pieza

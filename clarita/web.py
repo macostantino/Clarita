@@ -115,10 +115,23 @@ def _limites_json(cfg, db) -> dict:
     return sit
 
 
-def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) -> dict:
-    cid = db.buscar_cliente(cliente_texto).id if cliente_texto else None
-    r = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cid)
+def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None, cliente_ids: list | None = None) -> dict:
+    """Con clientes elegidos de la lista (ids) filtra por ellos; con texto, por todos los que coincidan (búsqueda aproximada)."""
+    ids, filtro = None, None
+    if cliente_ids:
+        if len(cliente_ids) > 200:
+            raise ValueError("Elegiste demasiados clientes.")
+        ids = [db.cliente(int(i)).id for i in cliente_ids]
+    elif cliente_texto:
+        encontrados = db.buscar_clientes(cliente_texto)
+        if not encontrados:
+            raise LookupError(f"No encontré ningún cliente que coincida con '{cliente_texto}'.")
+        ids = [c.id for c in encontrados]
+        if len(encontrados) > 1:
+            filtro = f"{len(encontrados)} clientes coinciden con «{cliente_texto}»"
+    r = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cliente_ids=ids)
     return {
+        "filtro": filtro,
         "desde": desde.isoformat(),
         "hasta": hasta.isoformat(),
         "cantidad": r["cantidad"],
@@ -793,7 +806,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             desde, hasta = date.fromisoformat(d["desde"]), date.fromisoformat(d["hasta"])
         except (KeyError, ValueError) as exc:
             raise ValueError("Elegí las fechas desde y hasta.") from exc
-        return _resumen_json(db, cfg, desde, hasta, (d.get("cliente") or "").strip() or None)
+        return _resumen_json(db, cfg, desde, hasta, (d.get("cliente") or "").strip() or None, d.get("cliente_ids") or None)
 
     return app
 

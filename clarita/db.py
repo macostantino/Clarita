@@ -533,6 +533,21 @@ class DB:
         nombres = "; ".join(f"#{c.id} {c.nombre}" + (f" («{c.apodo}»)" if c.apodo else "") for c in parciales)
         raise LookupError(f"Hay varios clientes que coinciden con '{texto}': {nombres}. Usá #id.")
 
+    def buscar_clientes(self, texto: str) -> list[Cliente]:
+        """Todos los clientes que coinciden con lo escrito (nombre, apodo o documento), sin importar mayúsculas ni acentos.
+
+        A diferencia de `buscar_cliente`, no pide que haya uno solo: sirve para filtrar y sumar (resúmenes).
+        """
+        texto = texto.strip()
+        if texto.startswith("#") and texto[1:].isdigit():
+            return [self.cliente(int(texto[1:]))]
+        todos = self.clientes()
+        digitos = texto.replace("-", "").replace(".", "").replace(" ", "")
+        if digitos.isdigit() and len(digitos) >= 3:
+            return [c for c in todos if digitos in str(c.doc_nro)]
+        palabras = _normalizar(texto).split()
+        return [c for c in todos if all(p in _normalizar(f"{c.nombre} {c.apodo or ''}") for p in palabras)]
+
     # --- pedidos de factura (con confirmación por código) ---
     def crear_pedido(self, cliente_id, importe, detalle=None, desde=None, hasta=None, punto_venta=None) -> int:
         return self._insertar(
@@ -569,8 +584,8 @@ class DB:
         return cur.rowcount == 1
 
     # --- resúmenes ---
-    def resumen(self, desde: str, hasta: str, ambiente: str, cliente_id: int | None = None) -> dict:
-        """Total facturado entre dos fechas (ISO, inclusive) y desglose por cliente."""
+    def resumen(self, desde: str, hasta: str, ambiente: str, cliente_id: int | None = None, cliente_ids: list[int] | None = None) -> dict:
+        """Total facturado entre dos fechas (ISO, inclusive) y desglose por cliente. Se puede acotar a uno o a varios clientes."""
         sql = (
             "SELECT c.id AS cliente_id, c.nombre AS cliente, COUNT(*) AS cantidad, "
             "SUM(f.importe) AS total FROM facturas f JOIN clientes c ON c.id = f.cliente_id "
@@ -580,6 +595,12 @@ class DB:
         if cliente_id is not None:
             sql += " AND c.id = ?"
             params.append(cliente_id)
+        if cliente_ids is not None:
+            if not cliente_ids:
+                sql += " AND 1 = 0"
+            else:
+                sql += f" AND c.id IN ({', '.join('?' for _ in cliente_ids)})"
+                params.extend(int(i) for i in cliente_ids)
         sql += " GROUP BY c.id, c.nombre ORDER BY total DESC"
         filas = [
             {"cliente_id": f["cliente_id"], "cliente": f["cliente"], "cantidad": f["cantidad"], "total": Decimal(str(f["total"]))}

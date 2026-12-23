@@ -104,6 +104,15 @@
   input:focus, select:focus { outline:none; border-color:var(--acc); background:var(--card); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 17%, transparent); }
   input[type=checkbox] { accent-color:var(--acc); }
   label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; }
+  .combo { position:relative; }
+  .combo input { padding-right:46px; }
+  .combo .limpiar { position:absolute; right:6px; top:6px; width:34px; height:34px; padding:0; border-radius:10px; border:0; background:transparent; color:var(--mut); font-size:20px; line-height:1; box-shadow:none; }
+  .sug { margin-top:6px; max-height:260px; overflow:auto; padding:6px; border-radius:16px; border:1px solid var(--line); background:var(--card); box-shadow:var(--sombra); }
+  .sug button { display:flex; width:100%; justify-content:space-between; align-items:baseline; gap:12px; text-align:left; padding:10px 12px; border:0; border-radius:11px; background:transparent; box-shadow:none; font-weight:600; font-size:15px; }
+  .sug button .mut { font-weight:400; font-size:13px; white-space:nowrap; }
+  .sug button.on { background:color-mix(in srgb, var(--acc) 14%, transparent); }
+  @media (hover:hover) { .sug button:hover { background:color-mix(in srgb, var(--acc) 10%, transparent); } }
+  .sug .vacio { padding:10px 12px; color:var(--mut); font-size:14px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .grid > div { display:flex; flex-direction:column; justify-content:flex-end; }   /* si una etiqueta ocupa dos renglones, las cajas siguen alineadas */
 
@@ -295,8 +304,13 @@
       <div><label>Desde</label><input type="date" id="r-desde"></div>
       <div><label>Hasta</label><input type="date" id="r-hasta"></div>
     </div>
-    <label>Cliente (opcional)</label>
-    <input id="r-cli" placeholder="todos">
+    <label for="r-cli">Cliente (opcional)</label>
+    <div class="combo">
+      <input id="r-cli" name="clarita-cliente-resumen" placeholder="todos · escribí para buscar" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="r-sug" enterkeyhint="search" data-lpignore="true" data-1p-ignore="true">
+      <button type="button" class="limpiar hide" id="r-limpiar" aria-label="Quitar el cliente">×</button>
+      <div class="sug hide" id="r-sug" role="listbox"></div>
+    </div>
     <p><button class="main" id="r-ver">Ver resumen</button></p>
     <div id="r-out"></div>
   </section>
@@ -542,6 +556,7 @@ function pedirConfirmacion(d) {
 function resumenNodos(d) {
   const nodos = [el('div', { class:'mut' }, `Del ${fecha(d.desde)} al ${fecha(d.hasta)}`),
     el('div', { class:'big' }, `${money(d.total)} · ${d.cantidad} factura${d.cantidad === 1 ? '' : 's'}`)];
+  if (d.filtro) nodos.push(el('div', { class:'mut' }, d.filtro));
   for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
   if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
   return nodos;
@@ -905,9 +920,49 @@ $('c-guardar').onclick = async () => {
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
 
+// --- buscador de clientes del resumen: se elige de la lista o se escribe para aproximar ---
+let R_SEL = null, R_ACT = -1, R_LISTA = [];
+const sinAcentos = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function sugerencias(q) {
+  const palabras = sinAcentos(q).split(/\s+/).filter(Boolean), digitos = q.replace(/\D/g, '');
+  return CLIENTES.filter(c => {
+    const texto = sinAcentos(`${c.nombre} ${c.apodo || ''}`), doc = String(c.numero || '').replace(/\D/g, '');
+    return palabras.every(p => texto.includes(p)) || (digitos.length >= 3 && doc.includes(digitos));
+  });
+}
+function cerrarSug() { $('r-sug').classList.add('hide'); $('r-cli').setAttribute('aria-expanded', 'false'); R_ACT = -1; }
+function pintarSug() {
+  const q = $('r-cli').value.trim();
+  R_LISTA = (q ? sugerencias(q) : CLIENTES).slice(0, 8);
+  R_ACT = -1;
+  if (!R_LISTA.length) { cerrarSug(); return; }   // sin coincidencias no se muestra nada: un cartel taparía el botón «Ver resumen»
+  $('r-sug').replaceChildren(...R_LISTA.map(c => el('button', { type:'button', role:'option', onmousedown:(ev) => ev.preventDefault(), onclick:() => elegirCliente(c) },
+    el('span', {}, c.nombre), el('span', { class:'mut' }, c.apodo ? `«${c.apodo}»` : (c.numero || '')))));
+  $('r-sug').classList.remove('hide'); $('r-cli').setAttribute('aria-expanded', 'true');
+}
+function elegirCliente(c) { R_SEL = c.id; $('r-cli').value = c.nombre; $('r-limpiar').classList.remove('hide'); cerrarSug(); }
+function marcarSug(delta) {
+  const botones = [...$('r-sug').querySelectorAll('button')]; if (!botones.length) return;
+  R_ACT = (R_ACT + delta + botones.length) % botones.length;
+  botones.forEach((b, i) => b.classList.toggle('on', i === R_ACT)); botones[R_ACT].scrollIntoView({ block:'nearest' });
+}
+$('r-cli').addEventListener('focus', pintarSug);
+$('r-cli').addEventListener('input', () => { R_SEL = null; $('r-limpiar').classList.toggle('hide', !$('r-cli').value); pintarSug(); });
+$('r-cli').addEventListener('keydown', (ev) => {
+  const abierta = !$('r-sug').classList.contains('hide');
+  if (ev.key === 'ArrowDown') { ev.preventDefault(); if (!abierta) pintarSug(); marcarSug(1); }
+  else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (!abierta) pintarSug(); marcarSug(-1); }
+  else if (ev.key === 'Enter' && abierta && R_ACT >= 0) { ev.preventDefault(); elegirCliente(R_LISTA[R_ACT]); }
+  else if (ev.key === 'Enter') { ev.preventDefault(); $('r-ver').click(); }   // sin elegir de la lista: busca con lo escrito
+  else if (ev.key === 'Escape') cerrarSug();
+});
+$('r-limpiar').onclick = () => { R_SEL = null; $('r-cli').value = ''; $('r-limpiar').classList.add('hide'); cerrarSug(); $('r-cli').focus(); };
+document.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.combo')) cerrarSug(); });
+
 $('r-ver').onclick = async () => {
+  cerrarSug();
   try {
-    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value });
+    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value, cliente_ids: R_SEL ? [R_SEL] : null });
     $('r-out').replaceChildren(...resumenNodos(d));
   } catch (e) { $('r-out').replaceChildren(el('div', { class:'err' }, e.message)); }
 };
@@ -918,6 +973,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   $('inicio').classList.toggle('hide', b.dataset.t !== 'facturas');   // el cuadro de facturar y los avisos son solo de Facturas
   if (b.dataset.t === 'facturas') window.scrollTo({ top:0, behavior:'smooth' }); else $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
+  if (b.dataset.t === 'resumen') cargarClientes();   // la lista del buscador tiene que estar al día
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
   if (b.dataset.t === 'ficha') { cargarEmergencia(); api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; }); }
