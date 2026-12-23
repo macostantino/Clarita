@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     domicilio TEXT,
     apodo TEXT,
     bloqueado INTEGER NOT NULL DEFAULT 0,
+    punto_venta INTEGER,
     creado TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -162,6 +163,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     domicilio TEXT,
     apodo TEXT,
     bloqueado INTEGER NOT NULL DEFAULT 0,
+    punto_venta INTEGER,
     creado TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -317,6 +319,7 @@ class Cliente:
     domicilio: str | None
     apodo: str | None = None
     bloqueado: bool = False
+    punto_venta: int | None = None     # servicio (punto de venta) con el que se le factura por defecto
 
 
 class ClienteNoEncontrado(LookupError):
@@ -393,6 +396,7 @@ class DB:
             self._ejecutar("ALTER TABLE emisores ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT ''")
             self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS apodo TEXT")
             self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS bloqueado INTEGER NOT NULL DEFAULT 0")
+            self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS punto_venta INTEGER")
             self._ejecutar("ALTER TABLE sesiones ADD COLUMN IF NOT EXISTS nombre TEXT")
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS origen TEXT NOT NULL DEFAULT 'clarita'")
         else:
@@ -412,6 +416,8 @@ class DB:
                 self.con.execute("ALTER TABLE clientes ADD COLUMN apodo TEXT")
             if "bloqueado" not in cols:
                 self.con.execute("ALTER TABLE clientes ADD COLUMN bloqueado INTEGER NOT NULL DEFAULT 0")
+            if "punto_venta" not in cols:
+                self.con.execute("ALTER TABLE clientes ADD COLUMN punto_venta INTEGER")
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(sesiones)")]
             if "nombre" not in cols:
                 self.con.execute("ALTER TABLE sesiones ADD COLUMN nombre TEXT")
@@ -463,12 +469,12 @@ class DB:
                 raise ValueError(f"El apodo «{apodo}» ya lo usa {c.nombre}. Elegí otro.")
         return apodo
 
-    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None, apodo=None) -> Cliente:
+    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None, apodo=None, punto_venta=None) -> Cliente:
         apodo = self._apodo_libre(apodo)
         nuevo = self._insertar(
-            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio, apodo) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio, apodo),
+            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio, apodo, punto_venta) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio, apodo, int(punto_venta) if punto_venta else None),
         )
         return self.cliente(nuevo)
 
@@ -496,6 +502,8 @@ class DB:
                              "el nombre, el documento o la condición de IVA (así la factura sale con los datos que viste en el mail).")
         if campos.get("apodo") is not None:   # "" borra el apodo; None significa "no tocar"
             nuevos["apodo"] = self._apodo_libre(campos["apodo"], cliente_id)
+        if "punto_venta" in campos:           # vacío o None = sin servicio propio (usa el predeterminado de la ficha)
+            nuevos["punto_venta"] = int(campos["punto_venta"]) if campos["punto_venta"] else None
         if nuevos:
             sets = ", ".join(f"{k} = ?" for k in nuevos)
             self._ejecutar(f"UPDATE clientes SET {sets} WHERE id = ?", (*nuevos.values(), cliente_id))
@@ -1006,10 +1014,11 @@ def _cliente(fila) -> Cliente:
         domicilio=fila["domicilio"],
         apodo=fila["apodo"],
         bloqueado=bool(fila["bloqueado"]),
+        punto_venta=fila["punto_venta"],
     )
 
 
-_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio", "apodo", "bloqueado")
+_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio", "apodo", "bloqueado", "punto_venta")
 _COLS_FACTURA = (
     "id", "cliente_id", "ambiente", "fecha", "punto_venta", "tipo_cbte", "numero",
     "importe", "concepto", "descripcion", "cae", "cae_vto", "pdf",

@@ -98,7 +98,7 @@ class Facturador:
             vto = max(fecha, hasta) + timedelta(days=cfg.dias_vto_pago)
         else:
             desde = hasta = vto = None
-        pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta)
+        pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta, cliente_pv=cliente.punto_venta)
         numero = self.wsfe.ultimo_autorizado(pv, FACTURA_C) + 1
         pedido = PedidoFactura(
             punto_venta=pv,

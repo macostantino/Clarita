@@ -423,7 +423,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         sel = d.get("punto_venta")
         if sel and pv_frase and int(sel) != pv_frase:
             raise ValueError("El servicio que elegiste y el que escribiste en la frase no coinciden.")
-        pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase)  # por servicio o predeterminado
+        pv = ficha.elegir_punto_venta(db, cfg, int(sel) if sel else pv_frase, cliente_pv=cliente.punto_venta)  # servicio elegido > frase > el del cliente > predeterminado
         return armar_pedido(cliente, a.monto, a.detalle, pv)
 
     def armar_pedido(cliente, monto, detalle, pv, agenda_id=None):
@@ -511,7 +511,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             raise ValueError("Ese vencimiento ya terminó.")
         cliente = db.cliente(item["cliente_id"])
         monto = Decimal(str(d["importe"])) if d.get("importe") else Decimal(str(item["importe"]))
-        pv = ficha.elegir_punto_venta(db, cfg, item["punto_venta"])
+        pv = ficha.elegir_punto_venta(db, cfg, item["punto_venta"], cliente_pv=cliente.punto_venta)
         return armar_pedido(cliente, monto, item["detalle"], pv, agenda_id=item["id"])
 
     @app.post("/api/confirmar")
@@ -735,9 +735,23 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 "tipo": _clave_tipo(c.doc_tipo),
                 "numero": "" if c.doc_tipo == 99 else str(c.doc_nro),
                 "iva_clave": _clave_iva(c.condicion_iva),
+                "punto_venta": c.punto_venta,
             }
             for c in db.clientes()
         ]
+
+    def _pv_cliente(d, actual: int | None = None) -> int | None:
+        """Servicio por defecto del cliente: vacío = ninguno. Tiene que existir en tu ficha (en cualquier ambiente)."""
+        crudo = d.get("punto_venta")
+        if crudo in (None, ""):
+            return None
+        try:
+            n = int(crudo)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("El punto de venta del cliente no es válido.") from exc
+        if n != actual and n not in {p["numero"] for p in db.puntos_venta()}:
+            raise ValueError(f"El punto de venta {n} no está en tu ficha. Agregalo en «Mi ficha» antes de asignarlo a un cliente.")
+        return n
 
     @app.post("/api/clientes")
     @api
@@ -750,7 +764,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         iva, _ = tablas.condicion(str(d.get("iva", "")))
         email = str(d.get("email", "")).strip() or None
         dom = str(d.get("domicilio", "")).strip() or None
-        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")))
+        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")), _pv_cliente(d))
         return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
 
     @app.post("/api/clientes/leer-pdf")
@@ -786,6 +800,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         c = db.editar_cliente(
             cid, nombre=nombre, doc_tipo=tipo, doc_nro=nro, condicion_iva=iva,
             email=str(d.get("email", "")).strip(), domicilio=str(d.get("domicilio", "")).strip(), apodo=str(d.get("apodo", "")),
+            punto_venta=_pv_cliente(d, db.cliente(cid).punto_venta),
         )
         db.auditar("cliente_editado", f"#{c.id}")
         return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}

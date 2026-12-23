@@ -53,8 +53,12 @@ def emisor_actual(cfg, db) -> Emisor:
     )
 
 
-def elegir_punto_venta(db, cfg, numero: int | None = None, texto: str | None = None) -> int:
-    """Punto de venta a usar: el indicado, el que nombra la frase (por su alias), o el predeterminado."""
+def elegir_punto_venta(db, cfg, numero: int | None = None, texto: str | None = None, cliente_pv: int | None = None) -> int:
+    """Punto de venta a usar: el indicado, el que nombra la frase (por su alias), el del cliente o el predeterminado.
+
+    El del cliente solo vale si está en tu ficha para este ambiente (en homologación y producción los números difieren);
+    si no está, se usa el predeterminado en vez de frenar la factura.
+    """
     sembrar(cfg, db)
     pvs = db.puntos_venta(cfg.ambiente)
     if not pvs:
@@ -72,6 +76,8 @@ def elegir_punto_venta(db, cfg, numero: int | None = None, texto: str | None = N
             raise FichaError("La frase nombra más de un punto de venta; indicá solo uno.")
         if hallados:
             return hallados[0]["numero"]
+    if cliente_pv and int(cliente_pv) in {p["numero"] for p in pvs}:
+        return int(cliente_pv)
     for p in pvs:
         if p["predeterminado"]:
             return p["numero"]

@@ -78,6 +78,14 @@
   .sync { border:1px solid var(--line); border-radius:var(--radio); padding:14px 16px; margin:14px 0; }
   .etiqueta-arca { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; border-radius:99px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
 
+  .vistas { display:flex; gap:4px; padding:4px; margin:4px 0 14px; border-radius:99px; background:var(--soft, color-mix(in srgb, var(--ink) 6%, transparent)); }
+  .vistas button { flex:1 1 0; border:0; border-radius:99px; padding:8px 10px; background:transparent; box-shadow:none; font-weight:600; color:var(--mut); }
+  .vistas button[aria-selected="true"] { background:var(--card); color:var(--ink); box-shadow:0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent); }
+  .form-ag { display:block; }
+  .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
+  .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .ag-cab b { font-size:16px; }
+  .ag-monto { margin-left:auto; font-weight:700; font-variant-numeric:tabular-nums; }
   .etiqueta-bloq { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; margin-left:6px; border-radius:99px; background:color-mix(in srgb, var(--bad) 14%, transparent); color:var(--bad); vertical-align:middle; }
   .item.bloq .quien { opacity:.55; }
   .acciones-cliente { margin-top:16px; padding-top:14px; border-top:1px dashed var(--line); }
@@ -335,6 +343,8 @@
       <div><label>Número</label><input id="c-nro" inputmode="numeric"></div>
     </div>
     <label>Condición frente al IVA</label><select id="c-iva"></select>
+    <label>Servicio por defecto (opcional)</label><select id="c-pv"></select>
+    <p class="mut" id="c-pv-nota"></p>
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <button id="c-cancelar" type="button" class="hide">Cancelar</button> <span id="c-msg" class="mut"></span></p>
@@ -466,8 +476,22 @@ async function iniciar() {
   cargarFacturas(); cargarClientes(); cargarLimites(); cargarAgenda();
   $('campana').classList.remove('hide'); cargarAvisos(); sincronizarAlEntrar();
 }
+function servicioDe(c) {
+  if (!c.punto_venta) return '';
+  const p = (META.puntos_venta || []).find(x => x.numero === c.punto_venta);
+  return ` · ${p ? (p.alias || 'PV ' + p.numero) : 'PV ' + c.punto_venta}`;
+}
+function llenarServicioCliente(actual) {
+  const pvs = META.puntos_venta || [], def = pvs.find(p => p.predeterminado);
+  const ops = [el('option', { value:'' }, 'Automático' + (def ? ` (el predeterminado: ${def.alias || 'PV ' + def.numero})` : '')),
+    ...pvs.map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`))];
+  if (actual && !pvs.some(p => p.numero === actual)) ops.push(el('option', { value:String(actual) }, `${actual} · (no está en este ambiente)`));
+  $('c-pv').replaceChildren(...ops); $('c-pv').value = actual ? String(actual) : '';
+  $('c-pv-nota').textContent = 'Con este servicio se le factura a este cliente, salvo que elijas otro al pedir la factura o lo nombres en la frase.';
+}
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
+  llenarServicioCliente(null);
   $('pv').closest('.row').classList.toggle('hide', pvs.length < 2);   // con un solo punto de venta no hay nada que elegir
   const def = pvs.find(p => p.predeterminado);
   $('pv').replaceChildren(el('option', { value:'' }, 'Automático' + (def ? ` (por defecto: ${def.alias || 'PV ' + def.numero})` : '')),
@@ -577,7 +601,7 @@ let CLIENTES = [];
 function salirDeEdicionCliente() {
   CLIENTE_EDITANDO = null;
   for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
-  $('c-tipo').value = 'dni';
+  $('c-tipo').value = 'dni'; llenarServicioCliente(null);
   $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Agregar un cliente'; $('c-form').open = false;
   $('c-acciones').classList.add('hide');
 }
@@ -608,7 +632,7 @@ function accionesCliente(c) {
 function editarCliente(c) {
   CLIENTE_EDITANDO = c.id; $('c-ok').classList.add('hide'); $('c-form').open = true;
   $('c-nombre').value = c.nombre; $('c-apodo').value = c.apodo || ''; $('c-tipo').value = c.tipo; $('c-nro').value = c.numero;
-  $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || '';
+  $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || ''; llenarServicioCliente(c.punto_venta);
   $('c-guardar').textContent = 'Guardar cambios'; $('c-cancelar').classList.remove('hide'); $('c-titulo').textContent = `Editando a ${c.nombre} (#${c.id})`;
   $('c-msg').className = 'mut'; $('c-msg').textContent = 'Las facturas ya emitidas no cambian: guardan los datos que tenían.';
   accionesCliente(c);
@@ -648,7 +672,7 @@ async function cargarClientes() {
     const cs = await api('/api/clientes');
     CLIENTES = cs;
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' + (c.bloqueado ? ' bloq' : '') },
-      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : '', c.bloqueado ? el('span', { class:'etiqueta-bloq', title:'No aparece para facturar hasta que lo desbloquees' }, 'bloqueado') : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
+      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : '', c.bloqueado ? el('span', { class:'etiqueta-bloq', title:'No aparece para facturar hasta que lo desbloquees' }, 'bloqueado') : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}${servicioDe(c)}`, c.email ? ' · ' + c.email : ''))),
       el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut idc' }, '#' + c.id),
         el('button', { type:'button', onclick:() => editarCliente(c) }, 'Editar')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
@@ -678,42 +702,52 @@ async function cargarAgenda() {
     pintarAgenda(a);
   } catch (e) { $('t-agenda').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
-async function pintarAgenda(a) {
-  const box = $('t-agenda');
+let AG_VISTA = 'lista';   // 'lista' = vencimientos programados · 'form' = crear o editar uno
+function verAgenda(vista) { AG_VISTA = vista; if (vista === 'lista') EDITANDO = null; cargarAgenda(); }
+function itemAgenda(v) {
+  const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
+  return el('div', { class:'item item-ag' },
+    el('div', { class:'ag-cab' }, el('b', {}, v.cliente), el('span', { class:'ag-monto' }, pesos(v.importe)), el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado)),
+    el('div', {}, v.cliente_bloqueado ? el('span', { class:'etiqueta-bloq', title:'No se le propone facturar hasta que lo desbloquees en Clientes' }, 'cliente bloqueado') : '',
+      el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
+      el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
+    el('div', { class:'row' },
+      el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
+      el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar')));
+}
+async function formularioAgenda(a) {
   const clientes = await api('/api/clientes');
-  const nodos = [el('p', { class:'mut' }, 'Cargá las facturas que se repiten. Cuando llega la fecha, Clarita te lo propone arriba: no emite nada hasta que confirmes (en producción, con el código del mail).')];
-  if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos. Agregá el primero abajo.'));
-  for (const v of a.todas) {
-    const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
-    nodos.push(el('div', { class:'item' },
-      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`), v.cliente_bloqueado ? el('span', { class:'etiqueta-bloq', title:'No se le propone facturar hasta que lo desbloquees en Clientes' }, 'cliente bloqueado') : '',
-        el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
-        el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
-      el('div', { class:'row' }, el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado),
-        el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
-        el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
-  }
   const cli = el('select', {}, ...clientes.filter(c => !c.bloqueado || (EDITANDO && EDITANDO.cliente_id === c.id)).map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
   const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
   const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
   const prox = el('input', { type:'date' }); prox.value = a.hoy;
   const msg = el('span', { class:'mut' });
-  const titulo = el('strong', {}, EDITANDO ? 'Editar vencimiento' : 'Nuevo vencimiento');
   if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = EDITANDO.importe; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
   const guardar = el('button', { class:'main', type:'button', onclick:async () => {
     msg.className = 'mut'; msg.textContent = '';
-    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); EDITANDO = null; cargarAgenda(); }
+    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); verAgenda('lista'); }
     catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
-  nodos.push(el('details', { class:'plegable', open:!!EDITANDO }, el('summary', {}, EDITANDO ? 'Editar vencimiento' : 'Agregar un vencimiento'),
+  return el('div', { class:'form-ag' },
+    el('strong', {}, EDITANDO ? `Editar vencimiento de ${EDITANDO.cliente}` : 'Nuevo vencimiento'),
+    el('p', { class:'mut' }, 'Una factura que se repite (o que va una sola vez). Cuando llega la fecha, Clarita te la propone: no emite nada hasta que confirmes.'),
     el('label', {}, 'Cliente'), cli,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
     el('label', {}, 'Detalle (opcional)'), det,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
-    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg)));
+    el('p', {}, guardar, ' ', el('button', { type:'button', onclick:() => verAgenda('lista') }, 'Cancelar'), ' ', msg));
+}
+async function pintarAgenda(a) {
+  const box = $('t-agenda');
+  if (EDITANDO) AG_VISTA = 'form';
+  const pestana = (clave, texto) => el('button', { type:'button', role:'tab', 'aria-selected':String(AG_VISTA === clave), onclick:() => { if (AG_VISTA !== clave || EDITANDO) { EDITANDO = null; verAgenda(clave); } } }, texto);
+  const nodos = [el('div', { class:'vistas', role:'tablist' }, pestana('lista', `Programados${a.todas.length ? ' · ' + a.todas.length : ''}`), pestana('form', EDITANDO ? 'Editando' : '+ Nuevo'))];
+  if (AG_VISTA === 'form') nodos.push(await formularioAgenda(a));
+  else if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos programados. ', el('button', { type:'button', onclick:() => verAgenda('form') }, 'Crear el primero')));
+  else nodos.push(...a.todas.map(itemAgenda));
   box.replaceChildren(...nodos);
 }
-function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
+function editarAgenda(v) { EDITANDO = v; AG_VISTA = 'form'; cargarAgenda(); }
 
 // ---------- Límites del Monotributo en la ficha ----------
 let LIM_FICHA = null;
@@ -928,7 +962,7 @@ $('fi-guardar').onclick = async () => {
 $('c-cancelar').onclick = () => { salirDeEdicionCliente(); $('c-msg').textContent = ''; };
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
-  const cuerpo = { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value };
+  const cuerpo = { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value, punto_venta:$('c-pv').value };
   try {
     const editando = CLIENTE_EDITANDO;
     const d = await api(editando ? '/api/clientes/editar' : '/api/clientes', editando ? { id:editando, ...cuerpo } : cuerpo);

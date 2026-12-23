@@ -1871,9 +1871,9 @@ def test_cada_menu_muestra_solo_lo_suyo():
         assert pieza in inicio, pieza
     assert "$('inicio').classList.toggle('hide', b.dataset.t !== 'facturas')" in html
     # los formularios que casi no se usan arrancan plegados
-    for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Agregar un vencimiento'):
+    for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Nuevo vencimiento'):
         assert pieza in html, pieza
-    assert html.count('class="plegable"') + html.count("class:'plegable'") >= 5
+    assert html.count('class="plegable"') + html.count("class:'plegable'") >= 4
     # lo que se muestra desde otra pestaña (resultados, pánico) te lleva a Facturas en vez de quedar escondido
     assert "irA('facturas');   // los resultados se muestran en Facturas" in html
 
@@ -2315,4 +2315,94 @@ def test_la_base_vieja_gana_la_columna_bloqueado_y_la_migracion_la_conserva(tmp_
 def test_pagina_clientes_ofrece_bloquear_y_borrar():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     for pieza in ('id="c-acciones"', "/api/clientes/bloquear", "/api/clientes/borrar", "c.facturas > 0", "etiqueta-bloq", "Bloquear para facturar", "cliente_bloqueado"):
+        assert pieza in html, pieza
+
+
+def test_pagina_agenda_separa_programados_y_nuevo_vencimiento():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ("let AG_VISTA = 'lista'", "function verAgenda", "function formularioAgenda", "function itemAgenda", "class:'vistas'",
+                  "Programados", "'Nuevo vencimiento'", "Crear el primero", "if (EDITANDO) AG_VISTA = 'form'",
+                  "verAgenda('lista'); }"):    # al guardar vuelve a la lista
+        assert pieza in html, pieza
+    i = html.index("async function pintarAgenda")
+    assert "itemAgenda" in html[i:i + 1500] and "formularioAgenda(a)" in html[i:i + 1500]
+    assert "Agregar un vencimiento" not in html     # ya no es un desplegable apretado debajo de la lista
+
+
+# --- servicio (punto de venta) por defecto de cada cliente ---
+def test_el_servicio_del_cliente_manda_sobre_el_predeterminado_pero_no_sobre_lo_que_elegis(web):
+    c, post, f, cfg = web
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(3, cfg.ambiente, None, "Inmobiliaria", "inmobiliario", True)
+    db.guardar_punto_venta(4, cfg.ambiente, None, "Profesional", "profesional", False)
+    ana = db.agregar_cliente("Ana Gómez", 96, 30123457, 5, punto_venta=4)
+    sin = db.agregar_cliente("Beto Ruiz", 96, 30123458, 5)
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=ana.punto_venta) == 4            # el del cliente
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=sin.punto_venta) == 3            # sin servicio propio: el predeterminado
+    assert ficha.elegir_punto_venta(db, cfg, 3, cliente_pv=4) == 3                       # lo que elegís al pedir manda
+    assert ficha.elegir_punto_venta(db, cfg, texto="facturale a ana inmobiliario", cliente_pv=4) == 3   # y lo que decís en la frase
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=99) == 3                         # uno que no existe en este ambiente no frena nada
+    # de punta a punta, por la frase: a Ana le sale por el 4; a Beto, por el 3; y con el servicio nombrado, por ese
+    d = post("/api/decir", {"frase": "facturale 1000 a ana"}).get_json()
+    assert d["punto_venta"] == 4 and d["servicio"] == "profesional", d
+    assert post("/api/decir", {"frase": "facturale 1000 a beto"}).get_json()["punto_venta"] == 3
+    assert post("/api/decir", {"frase": "facturale 1000 a ana inmobiliario"}).get_json()["punto_venta"] == 3
+    # y desde la Agenda, un vencimiento sin servicio usa el del cliente
+    ag = db.agregar_agenda(ana.id, 5000, None, None, "unica", "2026-12-01")
+    assert post("/api/agenda/preparar", {"id": ag}).get_json()["punto_venta"] == 4
+
+
+def test_web_cliente_con_servicio_por_defecto(web):
+    c, post, f, cfg = web
+    base = "http://127.0.0.1:8765"
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(4, cfg.ambiente, None, "Profesional", "profesional", False)
+    nuevo = post("/api/clientes", {"nombre": "Con Servicio SA", "tipo": "cuit", "numero": "30500010912", "iva": "ri", "punto_venta": "4"})
+    assert nuevo.status_code == 200, nuevo.get_json()
+    cid = nuevo.get_json()["id"]
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[cid]["punto_venta"] == 4
+    malo = post("/api/clientes", {"nombre": "Otro SA", "tipo": "cuit", "numero": "20123456786", "iva": "ri", "punto_venta": "77"})
+    assert malo.status_code == 400 and "77" in malo.get_json()["error"]                 # no está en la ficha
+    datos = {"id": cid, "nombre": "Con Servicio SA", "tipo": "cuit", "numero": "30500010912", "iva": "ri"}
+    assert post("/api/clientes/editar", {**datos, "punto_venta": "4"}).status_code == 200      # dejarlo como está siempre se puede
+    assert post("/api/clientes/editar", {**datos, "punto_venta": ""}).status_code == 200       # vacío = automático
+    assert db.cliente(cid).punto_venta is None
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[cid]["punto_venta"] is None
+
+
+def test_servicio_del_cliente_en_la_base(tmp_path):
+    from clarita.db import DB
+
+    db = DB(str(tmp_path / "pv.db"))
+    con = db.agregar_cliente("Con servicio", 96, 30123457, 5, punto_venta=4)
+    assert con.punto_venta == 4 and db.agregar_cliente("Sin servicio", 99, 0, 5).punto_venta is None
+    assert db.editar_cliente(con.id, punto_venta=None).punto_venta is None          # None = quitar
+    assert db.editar_cliente(con.id, punto_venta=3).punto_venta == 3
+    assert db.editar_cliente(con.id, nombre="Con servicio SA").punto_venta == 3     # editar otra cosa no lo toca
+
+
+def test_la_base_vieja_gana_la_columna_punto_venta_del_cliente(tmp_path):
+    import sqlite3
+
+    from clarita.db import DB, copiar
+
+    viejo = tmp_path / "viejo2.db"
+    con = sqlite3.connect(viejo)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, doc_nro INTEGER NOT NULL, "
+                "condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT (datetime('now')))")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit(); con.close()
+    db = DB(str(viejo))
+    assert db.clientes()[0].punto_venta is None
+    db.editar_cliente(1, punto_venta=4)
+    copia = DB(str(tmp_path / "copia2.db"))
+    copiar(db, copia)
+    assert copia.cliente(1).punto_venta == 4
+
+
+def test_pagina_clientes_tiene_el_servicio_por_defecto():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('id="c-pv"', "function llenarServicioCliente", "function servicioDe", "punto_venta:$('c-pv').value", "llenarServicioCliente(c.punto_venta)"):
         assert pieza in html, pieza
