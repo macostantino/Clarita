@@ -16,7 +16,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from clarita import tablas
+from clarita import reloj, tablas
 from clarita.config import ConfigError, cargar
 from clarita.kms import KMSError as _KMSError
 from clarita.pedidos import PedidoError as _PedidoError
@@ -233,7 +233,7 @@ def _ejecutar(args) -> int:
         return 0
 
     if args.comando == "resumen":
-        hoy = date.today()
+        hoy = reloj.hoy()
         return _mostrar_resumen(db, cfg, args.desde or hoy.replace(day=1), args.hasta or hoy, args.cliente)
 
     if args.comando in ("pedir", "confirmar", "cancelar", "pedidos"):
@@ -263,7 +263,7 @@ def _ejecutar(args) -> int:
 
         from clarita import agenda, mailer
 
-        items = agenda.listar(db, _date.today())
+        items = agenda.listar(db, reloj.hoy())
         for i in items:
             print(f"{i['estado']:<9} {i['proxima']}  {i['cliente']:<28} $ {float(i['importe']):>12,.2f}  {i['frecuencia_texto']}")
         if not items:

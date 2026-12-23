@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from clarita import mailer, pdf
+from clarita import mailer, pdf, reloj
 from clarita.config import Config
 from clarita import ficha
 from clarita.db import DB, Cliente
@@ -90,7 +90,7 @@ class Facturador:
                 "Para este importe ARCA exige identificar al consumidor final (DNI o CUIT). "
                 "Cargale el documento al cliente."
             )
-        fecha = fecha or date.today()
+        fecha = fecha or reloj.hoy()
         concepto = cfg.concepto
         if concepto in (2, 3):
             desde = desde or fecha.replace(day=1)

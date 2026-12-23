@@ -49,6 +49,25 @@ class Autorizacion:
     observaciones: list[tuple[str, str]] = field(default_factory=list)
 
 
+@dataclass
+class Comprobante:
+    """Un comprobante tal como ARCA lo tiene autorizado (para sincronizar la historia)."""
+    tipo: int
+    punto_venta: int
+    numero: int
+    fecha: date
+    importe: float
+    doc_tipo: int
+    doc_nro: int
+    concepto: int
+    cae: str
+    cae_vto: date | None
+
+
+def _fecha_arca(txt: str | None) -> date | None:
+    return date(int(txt[:4]), int(txt[4:6]), int(txt[6:8])) if txt and len(txt) >= 8 else None
+
+
 def _f(d: date) -> str:
     return d.strftime("%Y%m%d")
 
@@ -184,6 +203,28 @@ class WSFE:
             cae=g.findtext("CodAutorizacion"),
             cae_vto=date(int(vto[:4]), int(vto[4:6]), int(vto[6:8])),
             numero=numero,
+        )
+
+    def detalle(self, punto_venta: int, numero: int, tipo_cbte: int = FACTURA_C) -> Comprobante | None:
+        """Lee de ARCA un comprobante ya autorizado (fecha, importe, receptor). None si ese número no existe."""
+        res = self._llamar(
+            "FECompConsultar",
+            "<ar:FeCompConsReq>"
+            f"<ar:CbteTipo>{tipo_cbte}</ar:CbteTipo><ar:CbteNro>{numero}</ar:CbteNro>"
+            f"<ar:PtoVta>{punto_venta}</ar:PtoVta></ar:FeCompConsReq>",
+        )
+        g = res.find("ResultGet")
+        if g is None or not g.findtext("CodAutorizacion") or g.findtext("Resultado", "A") != "A":
+            return None
+        fecha = _fecha_arca(g.findtext("CbteFch"))
+        if fecha is None:
+            raise WSFEError(f"ARCA devolvió el comprobante {punto_venta}-{numero} sin fecha.")
+        return Comprobante(
+            tipo=tipo_cbte, punto_venta=punto_venta, numero=numero, fecha=fecha,
+            importe=float(g.findtext("ImpTotal", "0") or 0),
+            doc_tipo=int(g.findtext("DocTipo", "99") or 99), doc_nro=int(g.findtext("DocNro", "0") or 0),
+            concepto=int(g.findtext("Concepto", "1") or 1),
+            cae=g.findtext("CodAutorizacion"), cae_vto=_fecha_arca(g.findtext("FchVto")),
         )
 
     def autorizar(self, p: PedidoFactura) -> Autorizacion:

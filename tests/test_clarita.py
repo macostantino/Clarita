@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from clarita import cli, pdf, tablas
+from clarita import cli, ficha, pdf, reloj, tablas
 from clarita.config import cargar
 from clarita.db import DB
 from clarita.facturador import Facturador, parsear_monto
@@ -870,7 +870,7 @@ def test_monotributo_escala_editable():
 
 def test_web_limites(web):
     c, post, f, cfg = web
-    hoy = date.today().isoformat()
+    hoy = reloj.hoy().isoformat()
     f.db.agregar_cliente("Zeta", 96, 7777, 5)
     _fact(f.db, hoy, 40_000_000, 90, amb="produccion")  # las de homologación no cuentan
     _fact(f.db, hoy, 100_000_000, 91)
@@ -907,7 +907,7 @@ def test_monotributo_ventana_como_arca():
 def test_web_ajustes_de_facturacion(web):
     c, post, f, cfg = web
     post("/api/ficha", {"razon_social": "M", "domicilio": "D", "condicion_iva": "R", "inicio_actividades": "01/08/2023", "categoria": "E"})
-    anio = date.today().year
+    anio = reloj.hoy().year
     l = post("/api/limites/ajuste", {"mes": f"{anio}-03", "importe": "39.841.400", "nota": "antes de Clarita"}).get_json()
     assert l["total_12m"] == "39841400.00"
     l = post("/api/limites/ajuste", {"mes": f"{anio}-06", "importe": "-1620000", "nota": "nota de crédito"}).get_json()
@@ -962,7 +962,7 @@ def test_agenda_fechas_y_avance():
 def test_web_agenda_propone_y_avanza_al_emitir(web):
     c, post, f, cfg = web
     cli = f.db.clientes()[0]
-    ayer = (date.today() - timedelta(days=1)).isoformat()
+    ayer = (reloj.hoy() - timedelta(days=1)).isoformat()
     a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "350000", "detalle": "Alquiler", "frecuencia": "mensual", "proxima": ayer}).get_json()
     assert len(a["vencidas"]) == 1 and a["vencidas"][0]["dias"] == -1
     assert post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "5", "frecuencia": "mensual", "proxima": ayer, "punto_venta": 99}).status_code == 400
@@ -974,8 +974,8 @@ def test_web_agenda_propone_y_avanza_al_emitir(web):
     r = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
     assert r["numero"]
     a = c.get("/api/agenda", base_url="http://127.0.0.1:8765").get_json()
-    assert a["vencidas"] == [] and a["todas"][0]["ultima"] == date.today().isoformat()
-    assert a["todas"][0]["proxima"] > date.today().isoformat()
+    assert a["vencidas"] == [] and a["todas"][0]["ultima"] == reloj.hoy().isoformat()
+    assert a["todas"][0]["proxima"] > reloj.hoy().isoformat()
     # posponer y omitir
     a = post("/api/agenda/guardar", {"cliente_id": cli.id, "importe": "10", "frecuencia": "unica", "proxima": ayer}).get_json()
     nuevo = next(x for x in a["vencidas"])
@@ -1116,8 +1116,14 @@ def test_nube_cron_y_pdf_en_la_base(nube):
     c, acceso, f, cfg, reloj = nube
     assert c.get("/api/cron/agenda", base_url=ORIGEN).status_code == 403
     assert c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer mala"}).status_code == 403
-    r = c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer cron-secreto"})
-    assert r.status_code == 200 and r.get_json()["enviado"] is False
+    enviados = []
+    import clarita.mailer as mailer_mod
+    mailer_mod.enviar = lambda cfg_mail, dest, asunto, cuerpo, *a, **k: enviados.append((dest, asunto, cuerpo))
+    r = c.get("/api/cron/avisos", base_url=ORIGEN, headers={"Authorization": "Bearer cron-secreto"})
+    assert r.status_code == 200 and r.get_json()["enviado"] is True and r.get_json()["nuevos"] >= 1
+    assert enviados and enviados[0][0] == ["yo@example.com"]
+    r2 = c.get("/api/cron/agenda", base_url=ORIGEN, headers={"Authorization": "Bearer cron-secreto"})   # el nombre viejo sigue andando
+    assert r2.status_code == 200 and r2.get_json()["enviado"] is False and r2.get_json()["nuevos"] == 0   # y no repite lo ya avisado
     # el PDF se sirve desde la base aunque el archivo no exista
     cli = f.db.clientes()[0]
     fid = f.db.registrar_factura(cliente_id=cli.id, ambiente="homologacion", fecha="2026-12-22", punto_venta=1, tipo_cbte=11, numero=77,
@@ -1621,3 +1627,237 @@ def test_en_la_nube_sin_poder_verificar_la_sesion_no_se_muestra_la_app():
     assert "TOKEN === 'nube'" in arrancar and "pantallaSinConexion(fallo)" in arrancar
     assert arrancar.index("pantallaSinConexion") < arrancar.index("await iniciar()")        # corta ANTES de cargar la app
     assert "Reintentar" in html
+
+
+# --- sincronizador con ARCA ---
+class WSFEFalso:
+    """ARCA de mentira: lo que 'tiene autorizado' por (punto de venta, tipo, número)."""
+
+    def __init__(self, comprobantes, rotos=()):
+        self.c, self.rotos, self.llamadas = comprobantes, set(rotos), []
+
+    def ultimo_autorizado(self, pv, tipo):
+        if pv in self.rotos:
+            raise RuntimeError("Punto de venta no habilitado para web services")
+        return max([n for (p, t, n) in self.c if p == pv and t == tipo], default=0)
+
+    def detalle(self, pv, numero, tipo):
+        from clarita.wsfe import Comprobante
+        self.llamadas.append((pv, tipo, numero))
+        d = self.c.get((pv, tipo, numero))
+        if d is None:
+            return None
+        fecha, importe, doc_tipo, doc_nro = d
+        return Comprobante(tipo, pv, numero, fecha, importe, doc_tipo, doc_nro, 2, f"CAE{numero}", date(2027, 1, 31))
+
+
+def test_sincronizar_trae_lo_que_falta_y_no_duplica(pedidos_env):
+    from clarita import sincronizador as sync
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    pv = db.puntos_venta(cfg.ambiente)[0]["numero"]
+    ws = WSFEFalso({
+        (pv, 11, 1): (date(2026, 11, 3), 100000.0, 80, 20123456786),
+        (pv, 11, 2): (date(2026, 11, 20), 250000.0, 96, 30123456),     # DNI de José Pérez: debe reusar el cliente
+        (pv, 11, 3): (date(2026, 12, 1), 50000.0, 99, 0),              # consumidor final sin identificar
+        (pv, 13, 1): (date(2026, 12, 2), 20000.0, 80, 20123456786),    # nota de crédito: resta
+    })
+    r = sync.sincronizar(cfg, db, ws)
+    assert r["importadas"] == 4 and r["pendientes"] == 0 and r["errores"] == []
+    filas = {(x["tipo_cbte"], x["numero"]): x for x in db._ejecutar("SELECT * FROM facturas WHERE origen = 'arca'")}
+    assert filas[(13, 1)]["importe"] == -20000.0 and filas[(11, 2)]["importe"] == 250000.0
+    assert db.cliente(filas[(11, 2)]["cliente_id"]).nombre == "José Pérez"          # no se duplicó el cliente
+    assert db.cliente(filas[(11, 3)]["cliente_id"]).nombre == "Consumidor final"
+    assert db.cliente(filas[(11, 1)]["cliente_id"]).nombre.startswith("Cliente ")
+    # segunda pasada: no vuelve a leer nada ni duplica
+    ws.llamadas.clear()
+    r2 = sync.sincronizar(cfg, db, ws)
+    assert r2["importadas"] == 0 and ws.llamadas == [] and r2["total_importadas"] == 4
+
+
+def test_sincronizar_lee_primero_lo_mas_nuevo_y_sigue_en_la_proxima(pedidos_env):
+    from clarita import sincronizador as sync
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    pv = db.puntos_venta(cfg.ambiente)[0]["numero"]
+    ws = WSFEFalso({(pv, 11, n): (date(2026, 12, 1), 1000.0 * n, 99, 0) for n in range(1, 11)})
+    reloj = iter([0, 0, 0, 0, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100])   # el tiempo se acaba tras 3 lecturas
+    r = sync.sincronizar(cfg, db, ws, presupuesto_seg=40, reloj=lambda: next(reloj))
+    assert [n for (_, _, n) in ws.llamadas] == [10, 9, 8]            # de la más nueva a la más vieja
+    assert r["importadas"] == 3 and r["pendientes"] == 7
+    r2 = sync.sincronizar(cfg, db, ws)                               # la próxima pasada termina el trabajo
+    assert r2["importadas"] == 7 and r2["pendientes"] == 0
+
+
+def test_sincronizar_un_punto_de_venta_roto_no_frena_a_los_demas_y_se_dice(pedidos_env):
+    from clarita import sincronizador as sync
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    pv = db.puntos_venta(cfg.ambiente)[0]["numero"]
+    db.guardar_punto_venta(7, cfg.ambiente, alias="En línea")
+    ws = WSFEFalso({(pv, 11, 1): (date(2026, 12, 1), 5.0, 99, 0)}, rotos={7})
+    r = sync.sincronizar(cfg, db, ws)
+    assert r["importadas"] == 1 and any("PV 7" in e and "no habilitado" in e for e in r["errores"])
+
+
+def test_sincronizar_numero_que_arca_no_tiene_no_se_pregunta_de_nuevo(pedidos_env):
+    from clarita import sincronizador as sync
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    pv = db.puntos_venta(cfg.ambiente)[0]["numero"]
+    ws = WSFEFalso({(pv, 11, 3): (date(2026, 12, 1), 5.0, 99, 0)})        # los números 1 y 2 no existen
+    sync.sincronizar(cfg, db, ws)
+    ws.llamadas.clear()
+    sync.sincronizar(cfg, db, ws)
+    assert ws.llamadas == []
+
+
+def test_sincronizar_cuenta_para_los_topes_y_avisa_de_doble_conteo(pedidos_env):
+    from clarita import monotributo, sincronizador as sync
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    cfg.ambiente = "produccion"
+    db.guardar_punto_venta(3, "produccion", alias="Inmobiliario", predeterminado=True)
+    ws = WSFEFalso({(3, 11, 1): (date(2026, 12, 1), 1_000_000.0, 99, 0), (3, 13, 1): (date(2026, 12, 5), 200_000.0, 99, 0)})
+    sync.sincronizar(cfg, db, ws)
+    sit, _ = monotributo.situacion_actual(db, date(2026, 12, 22))
+    assert sit["total_12m"] == "800000.00"                                   # la nota de crédito resta
+    assert not any("dos veces" in a["texto"] for a in sit["avisos"])
+    db.agregar_ajuste("2026-03", 5_000_000, "antes de Clarita")
+    sit, _ = monotributo.situacion_actual(db, date(2026, 12, 22))
+    assert any("dos veces" in a["texto"] for a in sit["avisos"])              # ajustes manuales + importadas: se avisa
+
+
+def test_web_sync_endpoint_y_facturas_importadas(web):
+    c, post, f, cfg = web
+    db = f.db
+    ficha.sembrar(cfg, db)
+    pv = db.puntos_venta(cfg.ambiente)[0]["numero"]
+    f.wsfe = WSFEFalso({(pv, 11, 1): (date(2026, 12, 1), 777.0, 99, 0)})
+    assert c.get("/api/sync", base_url="http://127.0.0.1:8765").get_json()["toca"] is True
+    r = post("/api/sync", {"forzar": True}).get_json()
+    assert r["corrio"] is True and r["importadas"] == 1
+    r = post("/api/sync", {}).get_json()                                      # recién corrió: no vuelve a ir a ARCA
+    assert r["corrio"] is False
+    lista = c.get("/api/facturas", base_url="http://127.0.0.1:8765").get_json()
+    assert any(x["origen"] == "arca" and x["importe"] == "777.0" for x in lista)
+    f.wsfe = type("Roto", (), {"ultimo_autorizado": lambda *a: (_ for _ in ()).throw(RuntimeError("sin certificado")),
+                               "detalle": None})()
+    r = post("/api/sync", {"forzar": True}).get_json()                        # ARCA/certificado fallan: se dice, no se rompe
+    assert r["corrio"] is True and any("sin certificado" in e for e in r["errores"])
+
+
+# --- avisos ---
+def test_avisos_tope_avisa_solo_el_umbral_mas_alto_y_una_sola_vez(pedidos_env):
+    from clarita import avisos
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db._ejecutar("UPDATE emisores SET categoria = 'E'")
+    db.con.commit()
+    db.agregar_ajuste("2026-10", 30_000_000, "todo junto")                    # 83 % de E (36.028.231)
+    nuevos = avisos.generar(cfg, db, date(2026, 12, 22))
+    topes = [a for a in nuevos if a["tipo"] == "tope"]
+    assert len(topes) == 1 and "83%" in topes[0]["titulo"] and topes[0]["nivel"] == "amarillo" and topes[0]["clave"].endswith(":70")
+    assert avisos.generar(cfg, db, date(2026, 12, 23)) == []                  # mismo hecho, no se repite
+    db.agregar_ajuste("2026-11", 3_000_000, "más")                             # 91,6 %: cruza el 85
+    nuevos = avisos.generar(cfg, db, date(2026, 12, 24))
+    assert [a["clave"].split(":")[-1] for a in nuevos if a["tipo"] == "tope"] == ["85"]
+
+
+def test_avisos_agenda_cuota_semana_y_recategorizacion(pedidos_env):
+    from clarita import avisos
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db._ejecutar("UPDATE emisores SET categoria = 'E'")
+    db.con.commit()
+    cli = db.clientes()[0]
+    db.agregar_agenda(cli.id, 80000, "alquiler", None, "mensual", "2026-12-20")
+    nuevos = {a["tipo"]: a for a in avisos.generar(cfg, db, date(2026, 12, 20))}      # domingo 20: cuota; fin de año: previo
+    assert "cuota" in nuevos and "no te" not in nuevos["cuota"]["texto"].lower()
+    assert "recategorizacion" in nuevos and "Se viene" in nuevos["recategorizacion"]["titulo"] and "enero 2027" in nuevos["recategorizacion"]["titulo"]
+    assert "semana" not in {a["clave"].split(":")[0] for a in nuevos.values()}
+    ene = {a["tipo"]: a for a in avisos.generar(cfg, db, date(2027, 1, 5))}
+    assert "Es momento de recategorizarte" in ene["recategorizacion"]["titulo"]
+    assert "cuota" not in ene                                                          # el 5 todavía no toca
+
+
+def test_avisos_mail_manda_lo_nuevo_una_vez_y_no_lo_ya_leido(pedidos_env):
+    from clarita import avisos
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    enviados = []
+
+    class M:
+        @staticmethod
+        def enviar(cfg_mail, dest, asunto, cuerpo, *a, **k):
+            enviados.append((dest, asunto, cuerpo))
+
+    avisos.generar(cfg, db, date(2026, 12, 20))
+    r = avisos.enviar_mail(cfg, db, date(2026, 12, 20), mailer=M)
+    assert r["enviado"] is True and len(enviados) == 1 and enviados[0][0] == ["yo@example.com"]
+    assert "No emito nada" in enviados[0][2] or "no emito nada" in enviados[0][2].lower()
+    assert avisos.enviar_mail(cfg, db, date(2026, 12, 20), mailer=M)["enviado"] is False          # ya se mandó
+    db.crear_aviso("x:1", "cuota", "info", "Otro", "t", None)
+    db.marcar_leido(db._ejecutar("SELECT id FROM avisos WHERE clave = 'x:1'").fetchone()["id"])
+    assert avisos.enviar_mail(cfg, db, date(2026, 12, 20), mailer=M)["enviado"] is False          # lo leíste en la app: el mail sobra
+    cfg.email.habilitado = False
+    db.crear_aviso("x:2", "cuota", "info", "Nuevo", "t", None)
+    assert avisos.enviar_mail(cfg, db, date(2026, 12, 20), mailer=M)["motivo"] == "mail deshabilitado"
+
+
+def test_avisos_mail_que_falla_se_anota_y_se_reintenta(pedidos_env):
+    from clarita import avisos
+    from clarita.mailer import MailError
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    db.crear_aviso("y:1", "cuota", "info", "Hola", "t", None)
+
+    class Mala:
+        @staticmethod
+        def enviar(*a, **k):
+            raise MailError("Falta RESEND_API_KEY")
+
+    r = avisos.enviar_mail(cfg, db, reloj.hoy(), mailer=Mala)
+    assert r["enviado"] is False and r["motivo"] == "error" and "RESEND_API_KEY" in r["error"]
+    assert any(a["evento"] == "aviso_mail_error" for a in db.auditoria())
+    ok = []
+
+    class Buena:
+        @staticmethod
+        def enviar(cfg_mail, dest, asunto, cuerpo, *a, **k):
+            ok.append(asunto)
+
+    assert avisos.enviar_mail(cfg, db, reloj.hoy(), mailer=Buena)["enviado"] is True and ok     # sigue pendiente: reintenta
+
+
+def test_web_avisos_lista_y_marca_leido(web):
+    c, post, f, cfg = web
+    r = c.get("/api/avisos", base_url="http://127.0.0.1:8765").get_json()
+    assert r["sin_leer"] >= 1 and r["avisos"][0]["leido"] is False
+    assert post("/api/avisos/leer", {"id": r["avisos"][0]["id"]}).get_json()["sin_leer"] == r["sin_leer"] - 1
+    assert post("/api/avisos/leer", {"todos": True}).get_json()["sin_leer"] == 0
+
+
+def test_reloj_usa_la_hora_de_argentina_y_no_la_del_servidor():
+    from datetime import timezone as tz
+
+    ahora_utc = datetime.now(tz.utc)
+    esperado = (ahora_utc - timedelta(hours=3)).replace(tzinfo=None)
+    assert abs((reloj.ahora() - esperado).total_seconds()) < 5
+    assert reloj.hoy() == reloj.ahora().date()

@@ -6,6 +6,8 @@ pasa por pedidos.pedir() (código por mail) o por db.resumen() (solo lectura).
 """
 from __future__ import annotations
 
+from clarita import reloj
+
 import re
 import unicodedata
 from calendar import monthrange
@@ -77,7 +79,7 @@ def _periodo(t: str, hoy: date) -> tuple[date, date]:
 
 
 def interpretar(frase: str, hoy: date | None = None) -> Accion:
-    hoy = hoy or date.today()
+    hoy = hoy or reloj.hoy()
     t = _norm(frase)
     if not t:
         raise ValueError("Escribí qué querés hacer, por ejemplo: facturale 50.000 a pedro.")

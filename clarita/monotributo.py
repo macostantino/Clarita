@@ -12,6 +12,8 @@ en negativo). No cubre los otros límites del régimen (alquileres, energía, pr
 """
 from __future__ import annotations
 
+from clarita import reloj
+
 import json
 from datetime import date
 from decimal import Decimal
@@ -67,7 +69,7 @@ def guardar_escala(db, vigente_desde: str, topes: dict) -> None:
     if ordenados != sorted(ordenados):
         raise ValueError("Los topes tienen que ir creciendo de la A a la H.")
     date.fromisoformat(vigente_desde)
-    db.sistema_set(CLAVE, json.dumps({"vigente_desde": vigente_desde, "topes": limpios, "actualizada": date.today().isoformat()}))
+    db.sistema_set(CLAVE, json.dumps({"vigente_desde": vigente_desde, "topes": limpios, "actualizada": reloj.hoy().isoformat()}))
 
 
 def estado_escala(escala: dict, hoy: date) -> dict:
@@ -161,6 +163,24 @@ def situacion(escala: dict, categoria: str, facturas, hoy: date) -> dict:
     if tope != maximo and total <= tope and float(total / maximo) >= AMARILLO_HASTA:
         r["avisos"].append({"nivel": "rojo", "texto": f"Estás cerca del tope máximo de servicios ({letras[-1]})."})
     return r
+
+
+def facturas_de_la_ventana(db, hoy: date) -> list:
+    """Facturas de producción de Clarita + ajustes a mano dentro del período que cuenta ARCA a la fecha `hoy`."""
+    desde, hasta, _ = ventana(hoy)
+    facturas = db.facturado_entre(desde.isoformat(), hasta.isoformat(), "produccion")
+    return facturas + [(f"{a['mes']}-01", a["importe"]) for a in db.ajustes()]
+
+
+def situacion_actual(db, hoy: date) -> tuple[dict, dict]:
+    escala = cargar_escala(db)
+    sit = situacion(escala, db.emisor()["categoria"], facturas_de_la_ventana(db, hoy), hoy)
+    desde, hasta, _ = ventana(hoy)
+    if db.ajustes() and db.importadas_entre(desde.isoformat(), hasta.isoformat(), "produccion"):
+        sit["avisos"].append({"nivel": "amarillo", "texto": (
+            "Tenés ajustes manuales y también facturas traídas de ARCA en este período: puede que estés contando algo dos veces. "
+            "Revisá «Facturación fuera de Clarita» y borrá lo que ya vino de ARCA.")})
+    return sit, escala
 
 
 def aviso_por_factura(sit: dict, importe) -> dict | None:
