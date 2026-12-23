@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS sesiones (
     ultimo TEXT NOT NULL,
     expira TEXT NOT NULL,
     agente TEXT,
+    nombre TEXT,
     revocada INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS desafios (
@@ -218,6 +219,7 @@ CREATE TABLE IF NOT EXISTS sesiones (
     ultimo TEXT NOT NULL,
     expira TEXT NOT NULL,
     agente TEXT,
+    nombre TEXT,
     revocada INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS desafios (
@@ -334,6 +336,7 @@ class DB:
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS pdf_datos BYTEA")
             self._ejecutar("ALTER TABLE emisores ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT ''")
             self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS apodo TEXT")
+            self._ejecutar("ALTER TABLE sesiones ADD COLUMN IF NOT EXISTS nombre TEXT")
         else:
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(pedidos)")]
             if "punto_venta" not in cols:
@@ -349,6 +352,9 @@ class DB:
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(clientes)")]
             if "apodo" not in cols:
                 self.con.execute("ALTER TABLE clientes ADD COLUMN apodo TEXT")
+            cols = [f["name"] for f in self.con.execute("PRAGMA table_info(sesiones)")]
+            if "nombre" not in cols:
+                self.con.execute("ALTER TABLE sesiones ADD COLUMN nombre TEXT")
         self.con.commit()
 
     def _sql(self, sql: str) -> str:
@@ -662,9 +668,13 @@ class DB:
         self.con.commit()
         return cur.rowcount
 
-    def crear_sesion(self, sesion_id: str, ahora: str, expira: str, agente: str) -> None:
-        self._ejecutar("INSERT INTO sesiones (id, creado, ultimo, expira, agente) VALUES (?, ?, ?, ?, ?)",
-                       (sesion_id, ahora, ahora, expira, agente))
+    def crear_sesion(self, sesion_id: str, ahora: str, expira: str, agente: str, nombre: str | None = None) -> None:
+        self._ejecutar("INSERT INTO sesiones (id, creado, ultimo, expira, agente, nombre) VALUES (?, ?, ?, ?, ?, ?)",
+                       (sesion_id, ahora, ahora, expira, agente, nombre or None))
+        self.con.commit()
+
+    def nombrar_sesion(self, sesion_id: str, nombre: str | None) -> None:
+        self._ejecutar("UPDATE sesiones SET nombre = ? WHERE id = ?", (nombre or None, sesion_id))
         self.con.commit()
 
     def sesion(self, sesion_id: str):
@@ -677,9 +687,13 @@ class DB:
     def sesiones(self, ahora: str) -> list:
         return list(self._ejecutar("SELECT * FROM sesiones WHERE revocada = 0 AND expira > ? ORDER BY creado", (ahora,)))
 
-    def revocar_sesiones(self, sesion_id: str | None = None) -> int:
-        cur = (self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id = ?", (sesion_id,))
-               if sesion_id else self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0"))
+    def revocar_sesiones(self, sesion_id: str | None = None, excepto: str | None = None) -> int:
+        if sesion_id:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id = ?", (sesion_id,))
+        elif excepto:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0 AND id <> ?", (excepto,))
+        else:
+            cur = self._ejecutar("UPDATE sesiones SET revocada = 1 WHERE revocada = 0")
         self.con.commit()
         return cur.rowcount
 

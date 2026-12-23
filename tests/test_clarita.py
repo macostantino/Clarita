@@ -1370,3 +1370,95 @@ def test_con_google_authenticator_se_pueden_sumar_dispositivos_sin_clave_de_alta
     c.delete_cookie("clarita_sesion", domain="clarita.test")
     r = post("/api/auth/registro/opciones", {"clave": "k" * 20})
     assert r.status_code == 403 and "iniciado sesión" in r.get_json()["error"]
+
+
+# --- lista de sesiones por aparato ---
+def test_aparato_a_partir_del_user_agent():
+    from clarita.auth import aparato
+
+    assert aparato("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1") == "iPhone · Safari"
+    assert aparato("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 EdgiOS/131.0 Mobile/15E148 Safari/605.1.15") == "iPhone · Edge"
+    assert aparato("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0") == "Windows · Edge"
+    assert aparato("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36") == "Windows · Chrome"
+    assert aparato("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15") == "Mac · Safari"
+    assert aparato("") == "Aparato desconocido" and aparato(None) == "Aparato desconocido"
+    assert "<" not in aparato("<script>alert(1)</script>")          # nunca devuelve el texto crudo del navegador
+
+
+def test_sesiones_por_aparato_cerrar_una_y_cerrar_las_otras(nube):
+    from clarita import totp
+
+    c, acceso, f, cfg, reloj = nube
+    UA_IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+    UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "1.1.1.1")
+    t_iphone = acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "1.1.1.1", UA_IPHONE)
+    reloj["t"] += timedelta(seconds=40)
+    t_pc = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "2.2.2.2", UA_PC)
+    reloj["t"] += timedelta(seconds=40)
+    t_otro = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "3.3.3.3", "curl/8.0")
+
+    d = acceso.dispositivos(t_iphone)
+    assert [(s["aparato"], s["actual"]) for s in d["sesiones"]] == [("Aparato desconocido", False), ("Windows · Edge", False), ("iPhone · Safari", True)]
+    assert all(len(s["ref"]) == 12 and "id" not in s for s in d["sesiones"])         # solo una referencia corta, nunca el identificador entero
+    ref_otro = d["sesiones"][0]["ref"]
+
+    # cerrar una sesión ajena: esa deja de servir y las demás siguen
+    assert acceso.cerrar_sesion(t_iphone, ref_otro) is False
+    assert acceso.sesion_valida(t_otro) is False and acceso.sesion_valida(t_pc) and acceso.sesion_valida(t_iphone)
+    with pytest.raises(Exception, match="ya no existe"):
+        acceso.cerrar_sesion(t_iphone, ref_otro)                                  # repetirlo avisa
+    with pytest.raises(Exception, match="inválida"):
+        acceso.cerrar_sesion(t_iphone, "xyz")                                     # referencias mal formadas, rechazadas
+
+    # cerrar las otras: queda solo la actual
+    assert acceso.cerrar_otras_sesiones(t_iphone) == 1
+    assert acceso.sesion_valida(t_pc) is False and acceso.sesion_valida(t_iphone)
+    assert acceso.cerrar_otras_sesiones(None) == 0                                # sin sesión no cierra nada
+
+    # cerrar la propia avisa que era la actual
+    assert acceso.cerrar_sesion(t_iphone, acceso.dispositivos(t_iphone)["sesiones"][0]["ref"]) is True
+    assert acceso.sesion_valida(t_iphone) is False
+
+
+def test_sesiones_por_la_web_exigen_sesion_y_origen(nube):
+    c, acceso, f, cfg, reloj = nube
+    post = lambda r, j: c.post(r, json=j, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    assert post("/api/auth/sesiones/cerrar", {"ref": "a" * 12}).status_code == 401       # sin sesión no se ve ni se toca nada
+    assert post("/api/auth/sesiones/cerrar-otras", {}).status_code == 401
+    assert c.get("/api/auth/dispositivos", base_url=ORIGEN).status_code == 401
+
+
+def test_nombre_del_aparato_al_entrar_y_al_renombrar(nube):
+    from clarita import totp
+    from clarita.auth import limpiar_nombre
+
+    assert limpiar_nombre("  iPhone   de\tMarco \n") == "iPhone de Marco"
+    assert limpiar_nombre("x" * 100) == "x" * 40 and limpiar_nombre(None) == "" and limpiar_nombre("a\x00b\x1bc") == "abc"
+    c, acceso, f, cfg, reloj = nube
+    UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+    a = acceso.totp_iniciar_alta(None, "k" * 20, "1.1.1.1")
+    t1 = acceso.totp_confirmar_alta(None, a["desafio"], totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "1.1.1.1", UA, "iPhone de Marco")
+    reloj["t"] += timedelta(seconds=40)
+    t2 = acceso.totp_login(totp.codigo(a["secreto"], totp.paso_de(reloj["t"].timestamp())), "2.2.2.2", "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0 Edg/131.0", "")
+    ses = {s["actual"]: s for s in acceso.dispositivos(t1)["sesiones"]}
+    assert ses[True]["nombre"] == "iPhone de Marco" and ses[True]["aparato"] == "iPhone · Safari"   # el nombre propio y, aparte, lo detectado
+    assert ses[False]["nombre"] == "" and ses[False]["aparato"] == "Windows · Edge"                   # sin nombre: se usa lo detectado
+    # renombrar la de la PC desde el teléfono, y sacarle el nombre
+    ref = ses[False]["ref"]
+    assert acceso.nombrar_sesion(ref, "  PC del estudio ") == "PC del estudio"
+    assert [s["nombre"] for s in acceso.dispositivos(t1)["sesiones"] if not s["actual"]] == ["PC del estudio"]
+    assert acceso.nombrar_sesion(ref, "") == ""
+    with pytest.raises(Exception, match="inválida"):
+        acceso.nombrar_sesion("../../etc", "x")
+    acceso.cerrar_sesion(t1, ref)
+    with pytest.raises(Exception, match="ya no existe"):
+        acceso.nombrar_sesion(ref, "x")                      # una sesión cerrada no se puede renombrar
+    assert acceso.sesion_valida(t2) is False
+
+
+def test_pagina_del_login_pide_el_nombre_antes_del_codigo():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    campo, codigo = html.index('id="login-aparato"'), html.index('id="login-cod"')
+    assert campo < codigo          # el código se envía solo al llegar a 6 dígitos: el nombre tiene que estar antes
+    assert "/api/auth/sesiones/nombre" in html
