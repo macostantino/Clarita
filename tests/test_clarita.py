@@ -1324,3 +1324,32 @@ def test_apodo_en_la_web_y_en_la_frase(web):
     assert r["apodo"] == ""
     assert post("/api/decir", {"frase": "facturale 5.000 al flaco"}).status_code == 400
     assert post("/api/clientes/apodo", {"id": 999, "apodo": "x"}).status_code == 400
+
+
+# --- varios puntos de venta ---
+def test_varios_puntos_de_venta(web):
+    c, post, f, cfg = web
+    base = {"ambiente": "produccion", "predeterminado": False}
+    for n, alias, cod in ((3, "inmobiliario", "681098"), (4, "profesional", "749009"), (5, "consultoria", "702092"), (6, "", "")):
+        r = post("/api/pv/guardar", {**base, "numero": str(n), "alias": alias, "actividad_codigo": cod})
+        assert r.status_code == 200, r.get_json()
+    prod = [p for p in post("/api/pv/guardar", {**base, "numero": "7", "alias": "otro"}).get_json()["puntos_venta"] if p["ambiente"] == "produccion"]
+    assert [p["numero"] for p in prod] == [3, 4, 5, 6, 7]                       # no pisa los anteriores
+    assert [p["numero"] for p in prod if p["predeterminado"]] == [3]            # solo el primero es el predeterminado
+    r = post("/api/pv/guardar", {**base, "numero": "8", "alias": "inmobiliario"})   # mismo servicio en otro número
+    assert r.status_code == 400 and "punto de venta 3 ya usa" in r.get_json()["error"]
+    again = post("/api/pv/guardar", {**base, "numero": "4", "alias": "profesional", "actividad_codigo": "749009", "actividad_nombre": "Otro nombre"}).get_json()
+    assert [p["actividad_nombre"] for p in again["puntos_venta"] if p["numero"] == 4 and p["ambiente"] == "produccion"] == ["Otro nombre"]
+    assert len([p for p in again["puntos_venta"] if p["ambiente"] == "produccion"]) == 5   # actualizar no duplica
+    hom = post("/api/pv/guardar", {"ambiente": "homologacion", "numero": "3", "alias": "inmobiliario"}).get_json()["puntos_venta"]
+    assert sorted((p["ambiente"], p["numero"]) for p in hom if p["numero"] == 3) == [("homologacion", 3), ("produccion", 3)]   # mismo número en otro ambiente
+    # el servicio elegido en la frase decide el punto de venta
+    d = post("/api/decir", {"frase": "facturale 1.000 a pedro profesional"})
+    # (sin cliente cargado avisa, pero no por el punto de venta)
+    assert "punto de venta" not in (d.get_json().get("error") or "").lower() or d.status_code == 200
+
+
+def test_pagina_pv_limpia_el_formulario_y_permite_editar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "limpiarPV()" in html and "Ya podés cargar otro" in html          # tras guardar queda listo para el siguiente
+    assert "editarPV(p)" in html and "ya está cargado" in html                # editar uno existente, con confirmación al pisar

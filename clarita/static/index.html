@@ -450,7 +450,16 @@ async function cargarLimites() {
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+let PVS = [];
+function limpiarPV() { for (const i of ['pv-num', 'pv-alias', 'pv-cod', 'pv-nom']) $(i).value = ''; $('pv-def').checked = false; }
+function editarPV(p) {
+  $('pv-num').value = p.numero; $('pv-amb').value = p.ambiente; $('pv-alias').value = p.alias || '';
+  $('pv-cod').value = p.actividad_codigo || ''; $('pv-nom').value = p.actividad_nombre || ''; $('pv-def').checked = !!p.predeterminado;
+  $('pv-msg').className = 'mut'; $('pv-msg').textContent = `Editando el punto de venta ${p.numero}. Guardá para aplicar los cambios.`;
+  $('pv-num').scrollIntoView({ behavior:'smooth', block:'center' });
+}
 function pintarFicha(f) {
+  PVS = f.puntos_venta;
   $('fi-cuit').value = f.cuit; $('fi-razon').value = f.razon_social; $('fi-dom').value = f.domicilio;
   $('fi-cond').value = f.condicion_iva; $('fi-iibb').value = f.ingresos_brutos; $('fi-cat').value = f.categoria || ''; $('fi-inicio').value = f.inicio_actividades;
   const nodos = [];
@@ -464,19 +473,25 @@ function pintarFicha(f) {
       nodos.push(el('div', { class:'item' },
         el('div', {}, el('div', {}, `PV ${p.numero} · ${p.alias || 'sin nombre'}`, pre),
           el('div', { class:'mut' }, `${p.actividad_codigo} ${p.actividad_nombre}`.trim() || 'sin actividad')),
-        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar')));
+        el('div', { class:'row' }, el('button', { type:'button', onclick:() => editarPV(p) }, 'Editar'),
+        el('button', { type:'button', onclick:async () => { if (!confirm(`¿Borrar el punto de venta ${p.numero}?`)) return; try { pintarFicha(await api('/api/pv/borrar', { numero:p.numero, ambiente:p.ambiente })); refrescarMeta(); } catch (e) { $('pv-msg').className = 'err'; $('pv-msg').textContent = e.message; } } }, 'Borrar'))));
     }
   }
   $('pv-lista').replaceChildren(...(nodos.length ? nodos : [el('div', { class:'mut' }, 'Todavía no cargaste puntos de venta.')]));
 }
 async function refrescarMeta() { META = await api('/api/meta'); llenarServicios(); }
-async function guardarPV(d) {
+async function guardarPV(d, desdeFormulario = false) {
   const m = $('pv-msg'); m.className = 'mut'; m.textContent = '';
-  try { pintarFicha(await api('/api/pv/guardar', d)); m.className = 'good'; m.textContent = 'Guardado.'; refrescarMeta(); }
-  catch (e) { m.className = 'err'; m.textContent = e.message; }
+  const existe = PVS.some(p => String(p.numero) === String(parseInt(d.numero, 10)) && p.ambiente === d.ambiente);
+  if (desdeFormulario && existe && !confirm(`El punto de venta ${parseInt(d.numero, 10)} ya está cargado en ${d.ambiente === 'produccion' ? 'producción' : 'homologación'}. ¿Querés actualizarlo con estos datos?\n\n(Para agregar OTRO, cancelá y cambiá el número.)`)) return;
+  try {
+    pintarFicha(await api('/api/pv/guardar', d)); refrescarMeta();
+    m.className = 'good'; m.textContent = desdeFormulario ? (existe ? `Punto de venta ${parseInt(d.numero, 10)} actualizado.` : `Punto de venta ${parseInt(d.numero, 10)} agregado. Ya podés cargar otro.`) : 'Guardado.';
+    if (desdeFormulario) limpiarPV();
+  } catch (e) { m.className = 'err'; m.textContent = e.message; }
 }
 $('pv-guardar').onclick = async () => {
-  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked });
+  await guardarPV({ numero:$('pv-num').value, ambiente:$('pv-amb').value, alias:$('pv-alias').value, actividad_codigo:$('pv-cod').value, actividad_nombre:$('pv-nom').value, predeterminado:$('pv-def').checked }, true);
 };
 $('fi-guardar').onclick = async () => {
   const m = $('fi-msg'); m.className = 'mut'; m.textContent = '';

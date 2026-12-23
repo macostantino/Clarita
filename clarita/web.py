@@ -492,8 +492,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         if alias and not re.fullmatch(r"[a-záéíóúüñ0-9 ]{2,30}", alias):
             raise ValueError("El nombre del servicio usa letras y números (2 a 30 caracteres).")
         ficha.sembrar(cfg, db)
-        if alias and any(p["alias"] == alias and p["numero"] != numero for p in db.puntos_venta(amb)):
-            raise ValueError(f"Ya hay otro punto de venta de {amb} con el servicio «{alias}».")
+        repetido = next((p for p in db.puntos_venta(amb) if alias and p["alias"] == alias and p["numero"] != numero), None)
+        if repetido:
+            raise ValueError(f"El punto de venta {repetido['numero']} ya usa el nombre de servicio «{alias}». Cada servicio necesita un nombre distinto "
+                             f"(así Clarita sabe cuál usar cuando decís «a pedro {alias}»). Cambiá el nombre o editá el {repetido['numero']}.")
         db.guardar_punto_venta(numero, amb, codigo or None, nombre or None, alias or None, bool(d.get("predeterminado")))
         db.auditar("punto_venta_guardado", f"{amb} {numero} {alias}")
         return _ficha_json(cfg, db)
