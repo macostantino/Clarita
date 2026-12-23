@@ -1265,3 +1265,62 @@ def test_totp_limita_intentos_y_el_panico_lo_borra(nube):
     assert acceso.estado(None)["hay_totp"] is False
     reloj["t"] += timedelta(hours=2)
     assert acceso.totp_iniciar_alta(None, "k" * 20, "2.2.2.2")["secreto"]
+
+
+# --- apodo del cliente ---
+def test_apodo_busqueda_unicidad_y_borrado(tmp_path):
+    from clarita.db import DB
+
+    db = DB(tmp_path / "a.db")
+    flaco = db.agregar_cliente("Pedro Gómez", 96, 30123456, 5, apodo="  El   Flaco ")
+    assert flaco.apodo == "El Flaco"                                   # limpia los espacios
+    ana = db.agregar_cliente("Ana López", 96, 28111222, 5)
+    assert db.buscar_cliente("el flaco").id == flaco.id and db.buscar_cliente("FLACO").id == flaco.id
+    assert db.buscar_cliente("pedro").id == flaco.id and db.buscar_cliente("ana").id == ana.id   # el nombre sigue andando
+    with pytest.raises(ValueError, match="ya lo usa"):                  # apodo repetido o igual al nombre de otro
+        db.editar_cliente(ana.id, apodo="el flaco")
+    with pytest.raises(ValueError, match="ya lo usa"):
+        db.editar_cliente(ana.id, apodo="Pedro Gómez")
+    assert db.editar_cliente(ana.id, apodo="Anita").apodo == "Anita"
+    assert db.editar_cliente(ana.id, email="a@a.com").apodo == "Anita"   # editar otra cosa no borra el apodo
+    assert db.editar_cliente(ana.id, apodo="").apodo is None            # vacío lo quita
+    with pytest.raises(LookupError):
+        db.buscar_cliente("anita")
+    otro = db.agregar_cliente("Pedro Ruiz", 96, 20111222, 5)             # ahora «pedro» es ambiguo y el mensaje muestra apodos
+    with pytest.raises(LookupError, match="«El Flaco»"):
+        db.buscar_cliente("pedro")
+    assert db.buscar_cliente("el flaco").id == flaco.id and otro.id != flaco.id   # pero el apodo exacto desambigua
+
+
+def test_apodo_migra_una_base_vieja(tmp_path):
+    import sqlite3
+
+    ruta = tmp_path / "vieja.db"
+    con = sqlite3.connect(ruta)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, "
+                "doc_nro INTEGER NOT NULL, condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT '')")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit()
+    con.close()
+    from clarita.db import DB
+
+    db = DB(ruta)
+    assert db.buscar_cliente("viejo").apodo is None
+    assert db.editar_cliente(1, apodo="el viejo").apodo == "el viejo"
+
+
+def test_apodo_en_la_web_y_en_la_frase(web):
+    c, post, f, cfg = web
+    n = post("/api/clientes", {"nombre": "Pedro Gómez", "apodo": "el flaco", "tipo": "dni", "numero": "30123456", "iva": "consumidor_final"}).get_json()
+    assert n["apodo"] == "el flaco"
+    lista = {x["id"]: x["apodo"] for x in c.get("/api/clientes", base_url="http://127.0.0.1:8765").get_json()}
+    assert lista[n["id"]] == "el flaco" and sorted(lista.values()).count("") == len(lista) - 1
+    for frase in ("facturale 5.000 al flaco", "facturale 5.000 a el flaco", "facturale 5000 a flaco"):
+        d = post("/api/decir", {"frase": frase}).get_json()
+        assert d["cliente"] == "Pedro Gómez", frase                      # el pedido muestra el NOMBRE real, no el apodo
+        post("/api/cancelar", {"pedido": d["pedido"]})
+    assert post("/api/clientes", {"nombre": "Otro", "apodo": "Flaco", "tipo": "dni", "numero": "27111222", "iva": "consumidor_final"}).status_code == 400
+    r = post("/api/clientes/apodo", {"id": n["id"], "apodo": ""}).get_json()      # quitarlo
+    assert r["apodo"] == ""
+    assert post("/api/decir", {"frase": "facturale 5.000 al flaco"}).status_code == 400
+    assert post("/api/clientes/apodo", {"id": 999, "apodo": "x"}).status_code == 400

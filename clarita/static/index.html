@@ -143,6 +143,7 @@
     <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
     <strong>Agregar cliente</strong>
     <label>Nombre o razón social</label><input id="c-nombre">
+    <label>Apodo (opcional)</label><input id="c-apodo" placeholder="ej: el flaco — para decir «facturale 50.000 al flaco»" autocomplete="off">
     <div class="grid">
       <div><label>Documento</label>
         <select id="c-tipo"><option value="dni">DNI</option><option value="cuit">CUIT</option><option value="cuil">CUIL</option><option value="sin_doc">Sin documento</option></select></div>
@@ -312,8 +313,13 @@ async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
-      el('div', {}, el('div', {}, c.nombre), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
-      el('div', { class:'mut' }, '#' + c.id))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
+      el('div', {}, el('div', {}, c.nombre, c.apodo ? el('span', { class:'mut' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : '')),
+      el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut' }, '#' + c.id),
+        el('button', { type:'button', onclick:async () => {
+          const nuevo = prompt(`Apodo para ${c.nombre}\n(así lo nombrás al pedir una factura; vacío lo quita)`, c.apodo || '');
+          if (nuevo === null) return;
+          try { await api('/api/clientes/apodo', { id:c.id, apodo:nuevo }); cargarClientes(); } catch (e) { alert(e.message); }
+        } }, c.apodo ? 'Cambiar apodo' : 'Apodo')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
@@ -356,7 +362,7 @@ async function pintarAgenda(a) {
         el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
         el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
   }
-  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.nombre)));
+  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
   const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
   const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
@@ -484,9 +490,9 @@ $('fi-guardar').onclick = async () => {
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
   try {
-    const d = await api('/api/clientes', { nombre:$('c-nombre').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
+    const d = await api('/api/clientes', { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value });
     m.className = 'good'; m.textContent = `Guardado: ${d.nombre}`;
-    for (const i of ['c-nombre', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
+    for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
     cargarClientes();
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };

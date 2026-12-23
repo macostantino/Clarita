@@ -587,6 +587,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 else f"{tablas.TIPOS_DOC_NOMBRE.get(c.doc_tipo, c.doc_tipo)} {c.doc_nro}",
                 "iva": tablas.CONDICION_POR_CODIGO.get(c.condicion_iva, str(c.condicion_iva)),
                 "email": c.email or "",
+                "apodo": c.apodo or "",
             }
             for c in db.clientes()
         ]
@@ -602,8 +603,19 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         iva, _ = tablas.condicion(str(d.get("iva", "")))
         email = str(d.get("email", "")).strip() or None
         dom = str(d.get("domicilio", "")).strip() or None
-        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom)
-        return {"id": c.id, "nombre": c.nombre}
+        c = db.agregar_cliente(nombre, tipo, nro, iva, email, dom, str(d.get("apodo", "")))
+        return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
+
+    @app.post("/api/clientes/apodo")
+    @api
+    def cliente_apodo():
+        d = request.json or {}
+        try:
+            cid = int(d.get("id"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Falta elegir el cliente.") from exc
+        c = db.editar_cliente(cid, apodo=str(d.get("apodo", "")))
+        return {"id": c.id, "nombre": c.nombre, "apodo": c.apodo or ""}
 
     @app.post("/api/resumen")
     @api
