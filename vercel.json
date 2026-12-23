@@ -3,5 +3,5 @@
   "functions": {
     "api/index.py": { "maxDuration": 60 }
   },
-  "crons": [{ "path": "/api/cron/agenda", "schedule": "0 11 * * *" }]
+  "crons": [{ "path": "/api/cron/avisos", "schedule": "0 11 * * *" }]
 }

@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
-from clarita import agenda, ficha, monotributo, panico, pedidos, tablas
+from clarita import agenda, avisos, ficha, monotributo, panico, pedidos, reloj, sincronizador, tablas
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
@@ -95,16 +95,13 @@ def _importe(texto) -> Decimal:
 
 def _limites_json(cfg, db) -> dict:
     ficha.sembrar(cfg, db)
-    hoy = date.today()
-    desde, hasta, _ = monotributo.ventana(hoy)
-    escala = monotributo.cargar_escala(db)
+    hoy = reloj.hoy()
     # Cuenta la facturación REAL: facturas de producción de Clarita + ajustes cargados a mano.
-    facturas = db.facturado_entre(desde.isoformat(), hasta.isoformat(), "produccion")
-    facturas += [(f"{a['mes']}-01", a["importe"]) for a in db.ajustes()]
-    sit = monotributo.situacion(escala, db.emisor()["categoria"], facturas, hoy)
+    sit, escala = monotributo.situacion_actual(db, hoy)
     sit.update(
         ajustes=[{"id": a["id"], "mes": a["mes"], "importe": str(a["importe"]), "nota": a["nota"] or ""} for a in db.ajustes()],
         ambiente=cfg.ambiente,
+        sync=sincronizador.estado(db),
         topes=escala["topes"],
         escala_editada=escala["editada"],
         actualizada=escala["actualizada"],
@@ -154,7 +151,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             db.revivir()
         except Exception:
             return jsonify(error="La base de datos no responde. Probá de nuevo en unos segundos."), 503
-        if nube and request.path == "/api/cron/agenda":
+        if nube and request.path in ("/api/cron/agenda", "/api/cron/avisos"):
             return  # tiene su propia clave (CRON_SECRET)
         if nube and request.path not in RUTAS_ABIERTAS:
             if not acceso.sesion_valida(cookie()):
@@ -209,7 +206,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "emisor": ficha.emisor_actual(cfg, db).razon_social,
             "puntos_venta": [_pv_json(p) for p in db.puntos_venta(cfg.ambiente)],
             "condiciones": [{"clave": k, "nombre": v[1]} for k, v in tablas.CONDICIONES_IVA.items()],
-            "hoy": date.today().isoformat(),
+            "hoy": reloj.hoy().isoformat(),
             "bloqueado": db.bloqueado(),
             "kms": kms is not None,
         }
@@ -330,21 +327,19 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             db.auditar("dispositivo_revocado", str((request.json or {}).get("id", ""))[:20])
             return jsonify({"revocados": n, **acceso.dispositivos(cookie())})
 
-        @app.get("/api/cron/agenda")
-        def cron_agenda():
-            """La llama Vercel Cron todos los días: te avisa por mail lo que toca facturar. No emite nada."""
+        @app.get("/api/cron/avisos")
+        @app.get("/api/cron/agenda")   # el nombre viejo sigue andando por si quedó una tarea programada con él
+        def cron_avisos():
+            """La llama Vercel Cron todos los días: sincroniza con ARCA, genera los avisos y manda el mail. No emite nada."""
             esperado = f"Bearer {cron_secreto}"
             if not cron_secreto or not secrets.compare_digest(request.headers.get("Authorization", ""), esperado):
                 abort(403)
             if db.bloqueado():
                 return jsonify(enviado=False, motivo="bloqueada")
-            vencidas = [x for x in agenda.listar(db, date.today()) if x["estado"] == "vencida"]
-            if vencidas and cfg.email.habilitado and cfg.email.enviar_a:
-                from clarita import mailer
-
-                mailer.enviar(cfg.email, [cfg.email.enviar_a], "Clarita: hoy te toca facturar", agenda.texto_aviso(vencidas))
-                return jsonify(enviado=True, cantidad=len(vencidas))
-            return jsonify(enviado=False, cantidad=len(vencidas))
+            sync = _sincronizar(forzar=True)
+            r = avisos.ejecutar(cfg, db)
+            return jsonify(enviado=r["mail"]["enviado"], cantidad=r["mail"]["cantidad"], nuevos=r["nuevos"],
+                           mail=r["mail"], sync={k: sync.get(k) for k in ("importadas", "pendientes", "errores", "error")})
 
     @app.post("/api/panico")
     @api
@@ -396,7 +391,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         }
 
     def _agenda_json():
-        hoy = date.today()
+        hoy = reloj.hoy()
         todas = agenda.listar(db, hoy)
         return {
             "hoy": hoy.isoformat(),
@@ -440,7 +435,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     def agenda_posponer():
         d = request.json or {}
         db.agenda_item(int(d.get("id", 0)))
-        agenda.posponer(db, int(d["id"]), date.today(), int(d.get("dias", 1)))
+        agenda.posponer(db, int(d["id"]), reloj.hoy(), int(d.get("dias", 1)))
         return _agenda_json()
 
     @app.post("/api/agenda/omitir")
@@ -448,7 +443,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     def agenda_omitir():
         i = int((request.json or {}).get("id", 0))
         db.agenda_item(i)
-        agenda.avanzar(db, i, date.today(), emitida=False)
+        agenda.avanzar(db, i, reloj.hoy(), emitida=False)
         db.auditar("agenda_omitida", f"vencimiento {i}")
         return _agenda_json()
 
@@ -552,6 +547,48 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     def limites():
         return _limites_json(cfg, db)
 
+    # --- sincronización con ARCA y avisos ---
+    def _sincronizar(forzar: bool) -> dict:
+        """Una pasada contra ARCA si toca. Un fallo (clave sin configurar, ARCA caída…) queda dicho en `error`, no rompe nada."""
+        est = sincronizador.estado(db)
+        if db.bloqueado():
+            return {**est, "error": "Clarita está bloqueada.", "corrio": False}
+        if not forzar and not sincronizador.debe_sincronizar(db):
+            return {**est, "corrio": False}
+        try:
+            return {**sincronizador.sincronizar(cfg, db, fact.wsfe), "corrio": True}
+        except Exception as exc:
+            db.auditar("sync_error", f"{type(exc).__name__}: {exc}"[:300])
+            return {**est, "error": f"No pude hablar con ARCA: {str(exc)[:160]}", "corrio": False}
+
+    @app.get("/api/sync")
+    @api
+    def sync_estado():
+        return {**sincronizador.estado(db), "toca": sincronizador.debe_sincronizar(db), "ambiente_actual": cfg.ambiente}
+
+    @app.post("/api/sync")
+    @api
+    def sync_ahora():
+        return _sincronizar(forzar=bool((request.json or {}).get("forzar")))
+
+    @app.get("/api/avisos")
+    @api
+    def avisos_lista():
+        try:
+            avisos.generar(cfg, db)   # al entrar también se revisa: así lo del día está aunque la tarea diaria no haya corrido
+        except Exception as exc:
+            db.auditar("aviso_error", f"{type(exc).__name__}: {exc}"[:300])
+        return {"avisos": [{"id": a["id"], "creado": str(a["creado"]), "tipo": a["tipo"], "nivel": a["nivel"], "titulo": a["titulo"],
+                            "texto": a["texto"], "accion": a["accion"], "leido": bool(a["leido"])} for a in db.avisos()],
+                "sin_leer": db.avisos_sin_leer()}
+
+    @app.post("/api/avisos/leer")
+    @api
+    def avisos_leer():
+        d = request.json or {}
+        db.marcar_leido(None if d.get("todos") else int(d.get("id", 0)))
+        return {"sin_leer": db.avisos_sin_leer()}
+
     @app.post("/api/limites/escala")
     @api
     def limites_escala():
@@ -599,6 +636,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 "cliente": f["cliente"],
                 "importe": str(f["importe"]),
                 "ambiente": f["ambiente"],
+                "origen": f["origen"],
             }
             for f in db.facturas(30)
         ]

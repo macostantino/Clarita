@@ -50,6 +50,25 @@
   .badge.homo { color:var(--warn); } .badge.prod { color:var(--bad); }
   @keyframes latido { 0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); } 50% { box-shadow:0 0 0 5px transparent; } }
   #salir { padding:7px 13px; font-size:13px; border-radius:99px; }
+  #campana { position:relative; width:38px; height:38px; padding:0; border-radius:50%; display:grid; place-items:center; }
+  #campana svg { width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #campana-n { position:absolute; top:-3px; right:-3px; min-width:18px; height:18px; padding:0 5px; border-radius:99px; background:var(--pop); color:#fff; font-size:11px; font-weight:800; display:grid; place-items:center; box-shadow:0 0 0 2px var(--bg); }
+  #campana-n:empty { display:none; }
+  #campana.suena svg { animation:campana .9s ease-in-out 1; transform-origin:50% 10%; }
+  @keyframes campana { 0%,100% { transform:rotate(0); } 20% { transform:rotate(14deg); } 40% { transform:rotate(-12deg); } 60% { transform:rotate(8deg); } 80% { transform:rotate(-4deg); } }
+  .msg { display:flex; gap:12px; align-items:flex-start; padding:13px 8px; margin:0 -8px; border-top:1px solid var(--line2); border-radius:14px; }
+  .msg:first-child { border-top:0; }
+  .msg .punto { flex:none; width:9px; height:9px; border-radius:50%; margin-top:6px; background:var(--pop); }
+  .msg.leido .punto { background:var(--line); }
+  .msg.leido { opacity:.62; }
+  .msg b { display:block; font-size:15px; }
+  .msg .cuando { font-size:12px; color:var(--mut); margin-top:4px; }
+  .recado { border-radius:var(--radio); padding:14px 16px; margin-bottom:12px; border:1px solid color-mix(in srgb, var(--acc) 22%, var(--line)); background:color-mix(in srgb, var(--acc) 7%, var(--card)); }
+  .recado.rojo { border-color:color-mix(in srgb, var(--bad) 35%, var(--line)); background:color-mix(in srgb, var(--bad) 8%, var(--card)); }
+  .recado.amarillo { border-color:color-mix(in srgb, var(--warn) 35%, var(--line)); background:color-mix(in srgb, var(--warn) 9%, var(--card)); }
+  .recado .de { font-size:11.5px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--mut); margin-bottom:4px; }
+  .sync { border:1px solid var(--line); border-radius:var(--radio); padding:14px 16px; margin:14px 0; }
+  .etiqueta-arca { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; border-radius:99px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
 
   /* --- tarjetas --- */
   .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radio); padding:18px; margin-bottom:14px; box-shadow:var(--sombra); }
@@ -180,6 +199,7 @@
 <body>
 <main>
   <header><h1><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 7.3A6.6 6.6 0 1 0 17.2 16.7"/><circle cx="18.4" cy="12" r="1.5" fill="#fff" stroke="none"/></svg></span>Clarita</h1><span id="amb" class="badge"></span>
+    <button id="campana" class="hide" type="button" aria-label="Avisos de Clarita"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0"/></svg><span id="campana-n"></span></button>
     <button id="salir" class="hide" type="button">Salir</button></header>
 
   <section id="login" class="card hide">
@@ -253,6 +273,8 @@
     <button data-t="ficha"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg><span>Mi ficha</span></button>
   </div>
 
+  <div id="avisos-hoy"></div>
+  <section id="t-avisos" class="card hide"></section>
   <section id="t-facturas" class="card"></section>
 
   <section id="t-resumen" class="card hide">
@@ -376,6 +398,7 @@ async function iniciar() {
   llenarServicios();
   if (META.bloqueado) marcarBloqueada(META.bloqueado);
   cargarFacturas(); cargarClientes(); cargarLimites(); cargarAgenda();
+  $('campana').classList.remove('hide'); cargarAvisos(); sincronizarAlEntrar();
 }
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
@@ -454,7 +477,7 @@ async function cargarFacturas() {
     const fs = await api('/api/facturas');
     box.replaceChildren(...(fs.length ? fs.map(f => el('div', { class:'item' },
       el('div', { class:'quien' }, avatar(f.cliente), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, f.cliente),
-        el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), f.ambiente === 'homologacion' ? ' · prueba' : '', ' · ', el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'Ver PDF')))),
+        el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), f.ambiente === 'homologacion' ? ' · prueba' : '', ' · ', f.origen === 'arca' ? el('span', { class:'etiqueta-arca', title:'Traída desde ARCA: el PDF original está en tu cuenta de ARCA' }, 'de ARCA') : el('a', { href:`/factura/${f.id}.pdf`, target:'_blank' }, 'Ver PDF')))),
       el('div', { class:'num' }, money(f.importe)))) : [el('div', { class:'mut' }, 'Todavía no hay facturas.')]));
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
@@ -605,6 +628,7 @@ async function cargarLimites() {
     nodos.push(el('div', { class:'mut', style:'margin-top:12px' }, 'Mes a mes: % del tope anual dividido en 12'),
       el('div', { class:'meses' }, ...l.meses.map(m => el('div', { class:'mes ' + m.color, style:m.futuro ? 'opacity:.45' : '' }, m.etiqueta, el('b', {}, pesos(m.total)), m.porcentaje === null ? '—' : Math.round(m.porcentaje * 100) + '%'))),
       el('div', { class:'mut', style:'margin-top:10px' }, `Verde: menos del ${Math.round(l.umbrales.verde_hasta * 100)}% · Amarillo: hasta ${Math.round(l.umbrales.amarillo_hasta * 100)}% · Rojo: ${Math.round(l.umbrales.amarillo_hasta * 100)}% o más.`));
+    nodos.push(syncNodos(l.sync, l.ambiente));
     nodos.push(ajustesNodos(l));
     const ent = {}; const form = el('div', { style:'margin-top:14px' });
     const vig = el('input', { type:'date', value:l.vigente_desde });
@@ -618,6 +642,86 @@ async function cargarLimites() {
     nodos.push(form);
     box.replaceChildren(...nodos);
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
+// ---------- avisos: lo que Clarita te dice por su cuenta ----------
+const DESTINOS = { agenda:['agenda', 'Ver agenda'], limites:['limites', 'Ver límites'], ficha:['ficha', 'Ir a Mi ficha'], resumen:['resumen', 'Ver resumen'] };
+function irA(tab) { document.querySelector(`.tabs [data-t=${tab}]`).click(); }
+let AVISOS = [], ULTIMO_N = 0;
+async function cargarAvisos() {
+  try {
+    const r = await api('/api/avisos');
+    AVISOS = r.avisos; pintarAvisos(r.sin_leer);
+  } catch { /* si falla, la página sigue andando: los avisos son un extra */ }
+}
+function pintarAvisos(sinLeer) {
+  const n = $('campana-n'); n.textContent = sinLeer ? String(sinLeer) : '';
+  const c = $('campana'); if (sinLeer > ULTIMO_N) { c.classList.remove('suena'); void c.offsetWidth; c.classList.add('suena'); } ULTIMO_N = sinLeer;
+  document.title = (sinLeer ? `(${sinLeer}) ` : '') + 'Clarita';
+  const nuevos = AVISOS.filter(a => !a.leido);
+  $('avisos-hoy').replaceChildren(...nuevos.slice(0, 2).map(a => el('div', { class:'recado ' + (a.nivel === 'info' ? '' : a.nivel) },
+    el('div', { class:'de' }, 'Clarita te avisa'), el('b', {}, a.titulo), el('div', { class:'mut', style:'margin-top:3px' }, a.texto),
+    el('div', { class:'row', style:'margin-top:10px' },
+      a.accion ? el('button', { class:'main', type:'button', onclick:async () => { await leerAviso(a.id); irA(DESTINOS[a.accion][0]); } }, DESTINOS[a.accion][1]) : '',
+      el('button', { type:'button', onclick:() => leerAviso(a.id) }, 'Listo, ya lo vi')))),
+    ...(nuevos.length > 2 ? [el('div', { class:'mut', style:'margin:-4px 0 12px 4px' }, el('a', { href:'#', onclick:(e) => { e.preventDefault(); abrirAvisos(); } }, `Ver los ${nuevos.length} avisos`))] : []));
+  if (!$('t-avisos').classList.contains('hide')) pintarBandeja();
+}
+async function leerAviso(id) {
+  try { const r = await api('/api/avisos/leer', id === null ? { todos:true } : { id }); AVISOS.forEach(a => { if (id === null || a.id === id) a.leido = true; }); pintarAvisos(r.sin_leer); } catch (e) { alert(e.message); }
+}
+function pintarBandeja() {
+  const sin = AVISOS.filter(a => !a.leido).length;
+  $('t-avisos').replaceChildren(
+    el('div', { class:'row', style:'align-items:center; justify-content:space-between; margin-bottom:6px' }, el('strong', {}, 'Avisos de Clarita'),
+      sin ? el('button', { type:'button', onclick:() => leerAviso(null) }, 'Marcar todos como leídos') : ''),
+    el('p', { class:'mut' }, 'Lo que Clarita encuentra por su cuenta: vencimientos de la agenda, topes del Monotributo, recategorizaciones y la cuota. Nunca emite nada sola.'),
+    ...(AVISOS.length ? AVISOS.map(a => el('div', { class:'msg' + (a.leido ? ' leido' : '') }, el('span', { class:'punto' }),
+      el('div', { style:'min-width:0; flex:1' }, el('b', {}, a.titulo), el('div', { class:'mut' }, a.texto),
+        el('div', { class:'row', style:'margin-top:8px; align-items:center' },
+          a.accion ? el('button', { type:'button', onclick:async () => { await leerAviso(a.id); irA(DESTINOS[a.accion][0]); } }, DESTINOS[a.accion][1]) : '',
+          !a.leido ? el('button', { type:'button', onclick:() => leerAviso(a.id) }, 'Ya lo vi') : ''),
+        el('div', { class:'cuando' }, `${fecha(a.creado.slice(0, 10))}`)))) : [el('div', { class:'mut' }, 'Todavía no hay avisos. Cuando haya algo para contarte, aparece acá y te llega por mail.')]));
+}
+function abrirAvisos() {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
+  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== 'avisos');
+  pintarBandeja(); $('t-avisos').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+$('campana').onclick = abrirAvisos;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('campana').classList.contains('hide')) { cargarAvisos(); sincronizarAlEntrar(); } });
+
+// ---------- sincronización con ARCA ----------
+let SINCRONIZANDO = false;
+async function sincronizarAlEntrar() {
+  if (SINCRONIZANDO) return;
+  SINCRONIZANDO = true;
+  try {
+    const r = await api('/api/sync', {});
+    if (r.corrio && r.importadas) { cargarFacturas(); cargarLimites(); cargarAvisos(); }
+    else if (r.corrio) cargarLimites();
+  } catch { /* sin conexión con ARCA no se rompe nada: queda dicho en Límites */ } finally { SINCRONIZANDO = false; }
+}
+function syncNodos(s, ambiente) {
+  const msg = el('div', { class:'mut' });
+  const cuando = s.ultima ? `Última vez: ${fecha(s.ultima.slice(0, 10))} ${s.ultima.slice(11, 16)}.` : 'Todavía no sincronizó.';
+  const detalle = [];
+  if (s.total_importadas) detalle.push(`${s.total_importadas} comprobante${s.total_importadas === 1 ? '' : 's'} traído${s.total_importadas === 1 ? '' : 's'} de ARCA en total`);
+  if (s.pendientes) detalle.push(`quedan ${s.pendientes} por leer (sigue sola en la próxima pasada)`);
+  msg.textContent = `${cuando} ${detalle.join(' · ')}`.trim();
+  const btn = el('button', { type:'button', class:'main' }, 'Sincronizar ahora');
+  btn.onclick = async () => {
+    btn.disabled = true; btn.textContent = 'Preguntándole a ARCA…';
+    try { const r = await api('/api/sync', { forzar:true }); await cargarLimites(); cargarFacturas(); cargarAvisos(); if (r.error) alert(r.error); }
+    catch (e) { alert(e.message); btn.disabled = false; btn.textContent = 'Sincronizar ahora'; }
+  };
+  return el('div', { class:'sync' }, el('strong', {}, 'Sincronización con ARCA'),
+    el('p', { class:'mut', style:'margin:4px 0 8px' }, 'Clarita le pregunta a ARCA qué facturas hay autorizadas en tus puntos de venta de web service y trae las que le faltan, así los topes están al día sin que cargues nada. Es solo lectura.'),
+    msg,
+    ...(s.errores || []).map(e => el('div', { class:'aviso amarillo', style:'font-weight:500' }, '⚠ ' + e)),
+    el('p', { class:'mut', style:'margin:8px 0 0' }, 'No ve lo emitido desde «Comprobantes en línea» de la web de ARCA: esos puntos de venta no están disponibles por web service.'),
+    ambiente !== 'produccion' ? el('div', { class:'mut' }, 'Estás en pruebas: lo que trae es de homologación y no cuenta para tus topes.') : '',
+    el('p', { style:'margin:10px 0 0' }, btn));
 }
 
 let PVS = [];
@@ -694,7 +798,7 @@ $('r-ver').onclick = async () => {
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
   $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
   if (b.dataset.t === 'agenda') cargarAgenda();
@@ -735,6 +839,7 @@ function ocultarApp() {
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
   $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
+  $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren();
 }
 function pantallaSinConexion(e) {
   ocultarApp();

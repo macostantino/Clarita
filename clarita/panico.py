@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from clarita import mailer
+from clarita import mailer, reloj
 
 PASOS_ARCA = [
     "Entrá a https://www.arca.gob.ar con tu clave fiscal.",
@@ -29,7 +29,7 @@ def activar(cfg, db, kms=None, motivo: str = "botón de pánico", enviar=None) -
         except Exception as exc:
             resultados.append((nombre, False, f"{type(exc).__name__}: {exc}"))
 
-    paso("Bloquear la app (no se emite ni se pide nada)", lambda: db.bloquear(f"{motivo}, {datetime.now():%d/%m/%Y %H:%M}"))
+    paso("Bloquear la app (no se emite ni se pide nada)", lambda: db.bloquear(f"{motivo}, {reloj.ahora():%d/%m/%Y %H:%M}"))
 
     if kms is not None:
         paso("Apagar la clave en Google KMS", lambda: kms.deshabilitar())

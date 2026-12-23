@@ -13,7 +13,7 @@ import secrets
 import time
 from decimal import Decimal
 
-from clarita import ficha, mailer
+from clarita import ficha, mailer, reloj
 from clarita.config import Config
 from clarita.db import DB
 from clarita.facturador import Facturador, parsear_monto
@@ -58,7 +58,7 @@ def pedir(
         raise PedidoError(f"El importe supera el tope por factura ({sg.tope_por_factura:,.0f}).")
     from datetime import date
 
-    hoy = date.today().isoformat()
+    hoy = reloj.hoy().isoformat()
     n, total = db.emitido_hoy(hoy, cfg.ambiente)
     if n + 1 > sg.max_facturas_por_dia:
         raise PedidoError(f"Ya llegaste al máximo de {sg.max_facturas_por_dia} facturas por día.")
@@ -145,7 +145,7 @@ def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
         from clarita import agenda
 
         try:
-            agenda.avanzar(db, int(p["agenda_id"]), _date.today(), emitida=True)
+            agenda.avanzar(db, int(p["agenda_id"]), reloj.hoy(), emitida=True)
         except Exception as exc:  # la factura ya salió: un problema acá no debe tirarla abajo
             db.auditar("agenda_error", f"pedido {pedido_id}: {exc}")
     db.auditar("factura_emitida", f"pedido {pedido_id}, número {r.numero}, importe {p['importe']}")
