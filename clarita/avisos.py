@@ -24,7 +24,7 @@ def _pesos(v) -> str:
 def _agenda(db, hoy: date) -> list[dict]:
     out = []
     for v in agenda.listar(db, hoy):
-        if v["estado"] != "vencida":
+        if v["estado"] != "vencida" or v["cliente_bloqueado"]:   # a un cliente bloqueado no se le propone facturar
             continue
         out.append({
             "clave": f"agenda:{v['id']}:{v['proxima']}", "tipo": "agenda", "nivel": "amarillo", "accion": "agenda",

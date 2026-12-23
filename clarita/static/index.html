@@ -78,6 +78,19 @@
   .sync { border:1px solid var(--line); border-radius:var(--radio); padding:14px 16px; margin:14px 0; }
   .etiqueta-arca { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; border-radius:99px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); }
 
+  .vistas { display:flex; gap:4px; padding:4px; margin:4px 0 14px; border-radius:99px; background:var(--soft, color-mix(in srgb, var(--ink) 6%, transparent)); }
+  .vistas button { flex:1 1 0; border:0; border-radius:99px; padding:8px 10px; background:transparent; box-shadow:none; font-weight:600; color:var(--mut); }
+  .vistas button[aria-selected="true"] { background:var(--card); color:var(--ink); box-shadow:0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent); }
+  .form-ag { display:block; }
+  .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
+  .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .ag-cab b { font-size:16px; }
+  .ag-monto { margin-left:auto; font-weight:700; font-variant-numeric:tabular-nums; }
+  .etiqueta-bloq { font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:2px 7px; margin-left:6px; border-radius:99px; background:color-mix(in srgb, var(--bad) 14%, transparent); color:var(--bad); vertical-align:middle; }
+  .item.bloq .quien { opacity:.55; }
+  .acciones-cliente { margin-top:16px; padding-top:14px; border-top:1px dashed var(--line); }
+  button.peligro { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 45%, var(--line)); }
+
   /* --- tarjetas --- */
   .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radio); padding:18px; margin-bottom:14px; box-shadow:var(--sombra); }
   section.card { scroll-margin-top:16px; }
@@ -105,6 +118,15 @@
   input[type=date] { min-width:0; min-height:48px; -webkit-appearance:none; appearance:none; }   /* en iPhone, si no, se sale de su caja */
   input[type=checkbox] { accent-color:var(--acc); }
   label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; }
+  .combo { position:relative; }
+  .combo input { padding-right:46px; }
+  .combo .limpiar { position:absolute; right:6px; top:6px; width:34px; height:34px; padding:0; border-radius:10px; border:0; background:transparent; color:var(--mut); font-size:20px; line-height:1; box-shadow:none; }
+  .sug { margin-top:6px; max-height:260px; overflow:auto; padding:6px; border-radius:16px; border:1px solid var(--line); background:var(--card); box-shadow:var(--sombra); }
+  .sug button { display:flex; width:100%; justify-content:space-between; align-items:baseline; gap:12px; text-align:left; padding:10px 12px; border:0; border-radius:11px; background:transparent; box-shadow:none; font-weight:600; font-size:15px; }
+  .sug button .mut { font-weight:400; font-size:13px; white-space:nowrap; }
+  .sug button.on { background:color-mix(in srgb, var(--acc) 14%, transparent); }
+  @media (hover:hover) { .sug button:hover { background:color-mix(in srgb, var(--acc) 10%, transparent); } }
+  .sug .vacio { padding:10px 12px; color:var(--mut); font-size:14px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .grid > div { display:flex; flex-direction:column; justify-content:flex-end; }   /* si una etiqueta ocupa dos renglones, las cajas siguen alineadas */
   .grid > div { min-width:0; }
@@ -190,8 +212,6 @@
   .emergencia { margin-top:22px; padding:16px; border-radius:18px; border:1px dashed color-mix(in srgb, var(--bad) 55%, transparent); background:color-mix(in srgb, var(--bad) 6%, transparent); }
   .cod-em { margin:10px 0; padding:14px; border-radius:14px; border:1px solid var(--line); background:var(--card); font:700 19px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.05em; word-break:break-all; user-select:all; -webkit-user-select:all; text-align:center; }
   .em-sep { margin:18px 0 10px; border:0; border-top:1px dashed color-mix(in srgb, var(--bad) 40%, transparent); }
-  .panic { width:100%; margin-top:4px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:800; letter-spacing:.01em; box-shadow:0 10px 20px -12px var(--bad); }
-  @media (hover:hover) { .panic:hover { border-color:var(--bad); box-shadow:0 14px 26px -12px var(--bad); } }
   .banner { background:linear-gradient(135deg, var(--bad), color-mix(in srgb, var(--bad) 70%, #000)); color:#fff; padding:14px 16px; border-radius:16px; margin-bottom:14px; font-weight:600; box-shadow:var(--sombra); }
 
   /* --- ingreso --- */
@@ -302,8 +322,13 @@
       <div><label>Desde</label><input type="date" id="r-desde"></div>
       <div><label>Hasta</label><input type="date" id="r-hasta"></div>
     </div>
-    <label>Cliente (opcional)</label>
-    <input id="r-cli" placeholder="todos">
+    <label for="r-cli">Cliente (opcional)</label>
+    <div class="combo">
+      <input id="r-cli" name="clarita-cliente-resumen" placeholder="todos · escribí para buscar" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="r-sug" enterkeyhint="search" data-lpignore="true" data-1p-ignore="true">
+      <button type="button" class="limpiar hide" id="r-limpiar" aria-label="Quitar el cliente">×</button>
+      <div class="sug hide" id="r-sug" role="listbox"></div>
+    </div>
     <p><button class="main" id="r-ver">Ver resumen</button></p>
     <div id="r-out"></div>
   </section>
@@ -325,9 +350,15 @@
       <div><label>Número</label><input id="c-nro" inputmode="numeric"></div>
     </div>
     <label>Condición frente al IVA</label><select id="c-iva"></select>
+    <label>Servicio por defecto (opcional)</label><select id="c-pv"></select>
+    <p class="mut" id="c-pv-nota"></p>
     <label>Email (opcional)</label><input id="c-email" type="email">
     <label>Domicilio (opcional)</label><input id="c-dom">
     <p><button class="main" id="c-guardar">Guardar cliente</button> <button id="c-cancelar" type="button" class="hide">Cancelar</button> <span id="c-msg" class="mut"></span></p>
+    <div class="acciones-cliente hide" id="c-acciones">
+      <p class="mut" id="c-acc-nota"></p>
+      <p class="row"><button type="button" id="c-bloquear"></button> <button type="button" id="c-borrar" class="peligro">Borrar cliente</button></p>
+    </div>
     </details>
   </section>
   <section id="t-agenda" class="card hide"></section>
@@ -370,11 +401,8 @@
 
     <div class="emergencia">
       <strong>Zona de emergencia</strong>
-      <p class="mut">Si perdiste el teléfono o creés que alguien entró: corta la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde esta página.</p>
-      <button class="panic" id="panico" type="button">🛑 PÁNICO: bloquear todo</button>
-      <hr class="em-sep">
-      <strong>¿Y si no tenés el teléfono?</strong>
-      <p class="mut">Generá un código de emergencia y guardalo <strong>fuera del teléfono</strong> (en un gestor de contraseñas o impreso). Con ese código, desde cualquier aparato, entrás a la página de emergencia y ejecutás el mismo pánico. Solo sirve para cortar: no emite ni deja entrar.</p>
+      <p class="mut">Si perdiste el teléfono o creés que alguien entró, cortá todo con un código de emergencia: bloquea la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde la página.</p>
+      <p class="mut">Generá el código y guardalo <strong>fuera del teléfono</strong> (en un gestor de contraseñas o impreso). Solo sirve para cortar: no emite ni deja entrar.</p>
       <p class="mut" id="em-estado"></p>
       <div id="em-codigo" class="hide">
         <div class="cod-em" id="em-codigo-txt"></div>
@@ -383,6 +411,7 @@
         <p class="mut" id="em-url"></p>
       </div>
       <p><button type="button" id="em-generar">Generar código de emergencia</button></p>
+      <p class="mut">Para usarlo, abrí <a href="/emergencia">la página de emergencia</a> desde cualquier aparato y pegalo.</p>
       <details class="plegable">
         <summary>Otras formas de cortar sin Clarita</summary>
         <div>
@@ -454,8 +483,22 @@ async function iniciar() {
   cargarFacturas(); cargarClientes(); cargarLimites(); cargarAgenda();
   $('campana').classList.remove('hide'); cargarAvisos(); sincronizarAlEntrar();
 }
+function servicioDe(c) {
+  if (!c.punto_venta) return '';
+  const p = (META.puntos_venta || []).find(x => x.numero === c.punto_venta);
+  return ` · ${p ? (p.alias || 'PV ' + p.numero) : 'PV ' + c.punto_venta}`;
+}
+function llenarServicioCliente(actual) {
+  const pvs = META.puntos_venta || [], def = pvs.find(p => p.predeterminado);
+  const ops = [el('option', { value:'' }, 'Automático' + (def ? ` (el predeterminado: ${def.alias || 'PV ' + def.numero})` : '')),
+    ...pvs.map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`))];
+  if (actual && !pvs.some(p => p.numero === actual)) ops.push(el('option', { value:String(actual) }, `${actual} · (no está en este ambiente)`));
+  $('c-pv').replaceChildren(...ops); $('c-pv').value = actual ? String(actual) : '';
+  $('c-pv-nota').textContent = 'Con este servicio se le factura a este cliente, salvo que elijas otro al pedir la factura o lo nombres en la frase.';
+}
 function llenarServicios() {
   const pvs = META.puntos_venta || [];
+  llenarServicioCliente(null);
   $('pv').closest('.row').classList.toggle('hide', pvs.length < 2);   // con un solo punto de venta no hay nada que elegir
   const def = pvs.find(p => p.predeterminado);
   $('pv').replaceChildren(el('option', { value:'' }, 'Automático' + (def ? ` (por defecto: ${def.alias || 'PV ' + def.numero})` : '')),
@@ -492,19 +535,6 @@ $('em-copiar').onclick = async () => {
 $('em-cerrar').onclick = () => {
   if (!confirm('¿Ya lo guardaste? Después no se puede volver a ver.')) return;
   $('em-codigo-txt').textContent = ''; $('em-codigo').classList.add('hide'); $('em-generar').classList.remove('hide'); $('em-copiar').textContent = 'Copiar código'; cargarEmergencia();
-};
-
-$('panico').onclick = async () => {
-  if (!confirm('¿Bloquear TODO ahora?\n\nSe corta la facturación y se apaga la clave. Para volver a usarla vas a tener que desbloquearla a mano.')) return;
-  try {
-    const d = await api('/api/panico', {});
-    marcarBloqueada('pánico activado');
-    window.scrollTo({ top:0, behavior:'smooth' });   // el resultado se muestra arriba de todo
-    mostrar([el('div', { class:'big err' }, 'Bloqueado'),
-      ...d.pasos.map(p => el('div', { class: p.ok ? 'good' : 'err' }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
-      el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
-      el('ol', {}, ...d.arca.map(x => el('li', {}, x)))]);
-  } catch (e) { mostrar([el('div', { class:'err' }, 'No pude completar el pánico: ' + e.message)]); }
 };
 
 $('f').onsubmit = async (ev) => {
@@ -549,6 +579,7 @@ function pedirConfirmacion(d) {
 function resumenNodos(d) {
   const nodos = [el('div', { class:'mut' }, `Del ${fecha(d.desde)} al ${fecha(d.hasta)}`),
     el('div', { class:'big' }, `${money(d.total)} · ${d.cantidad} factura${d.cantidad === 1 ? '' : 's'}`)];
+  if (d.filtro) nodos.push(el('div', { class:'mut' }, d.filtro));
   for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
   if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
   return nodos;
@@ -577,15 +608,41 @@ let CLIENTES = [];
 function salirDeEdicionCliente() {
   CLIENTE_EDITANDO = null;
   for (const i of ['c-nombre', 'c-apodo', 'c-nro', 'c-email', 'c-dom']) $(i).value = '';
-  $('c-tipo').value = 'dni';
+  $('c-tipo').value = 'dni'; llenarServicioCliente(null);
   $('c-guardar').textContent = 'Guardar cliente'; $('c-cancelar').classList.add('hide'); $('c-titulo').textContent = 'Agregar un cliente'; $('c-form').open = false;
+  $('c-acciones').classList.add('hide');
+}
+function accionesCliente(c) {
+  $('c-acciones').classList.remove('hide');
+  $('c-bloquear').textContent = c.bloqueado ? 'Desbloquear' : 'Bloquear para facturar';
+  $('c-borrar').classList.toggle('hide', c.facturas > 0);   // con facturas emitidas no se puede borrar: lo que queda es bloquearlo
+  $('c-acc-nota').textContent = c.bloqueado ? 'Está bloqueado: no aparece para facturar hasta que lo desbloquees. Sus facturas y resúmenes siguen estando.'
+    : c.facturas ? `Tiene ${c.facturas} factura${c.facturas === 1 ? '' : 's'} emitida${c.facturas === 1 ? '' : 's'}, así que no se puede borrar. Si no querés facturarle más, bloquealo.`
+    : 'Todavía no le facturaste: lo podés borrar. O bloquearlo, para que no aparezca al facturar.';
+  $('c-bloquear').onclick = async () => {
+    if (!c.bloqueado && !confirm(`¿Bloquear a ${c.nombre}?\n\nNo va a aparecer para facturar hasta que lo desbloquees. Sus facturas y resúmenes siguen estando.`)) return;
+    try {
+      await api('/api/clientes/bloquear', { id:c.id, bloqueado:!c.bloqueado });
+      salirDeEdicionCliente(); await cargarClientes();
+      $('c-ok').textContent = c.bloqueado ? `${c.nombre} quedó desbloqueado.` : `${c.nombre} quedó bloqueado.`; $('c-ok').classList.remove('hide');
+    } catch (e) { $('c-msg').className = 'err'; $('c-msg').textContent = e.message; }
+  };
+  $('c-borrar').onclick = async () => {
+    if (!confirm(`¿Borrar a ${c.nombre}?\n\nNo se puede deshacer.`)) return;
+    try {
+      await api('/api/clientes/borrar', { id:c.id });
+      salirDeEdicionCliente(); await cargarClientes();
+      $('c-ok').textContent = `${c.nombre} se borró.`; $('c-ok').classList.remove('hide');
+    } catch (e) { $('c-msg').className = 'err'; $('c-msg').textContent = e.message; }
+  };
 }
 function editarCliente(c) {
   CLIENTE_EDITANDO = c.id; $('c-ok').classList.add('hide'); $('c-form').open = true;
   $('c-nombre').value = c.nombre; $('c-apodo').value = c.apodo || ''; $('c-tipo').value = c.tipo; $('c-nro').value = c.numero;
-  $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || '';
+  $('c-iva').value = c.iva_clave; $('c-email').value = c.email || ''; $('c-dom').value = c.domicilio || ''; llenarServicioCliente(c.punto_venta);
   $('c-guardar').textContent = 'Guardar cambios'; $('c-cancelar').classList.remove('hide'); $('c-titulo').textContent = `Editando a ${c.nombre} (#${c.id})`;
   $('c-msg').className = 'mut'; $('c-msg').textContent = 'Las facturas ya emitidas no cambian: guardan los datos que tenían.';
+  accionesCliente(c);
   $('c-nombre').scrollIntoView({ behavior:'smooth', block:'center' });
 }
 function revisarDelPdf(p) {
@@ -621,8 +678,8 @@ async function cargarClientes() {
   try {
     const cs = await api('/api/clientes');
     CLIENTES = cs;
-    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' },
-      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}`, c.email ? ' · ' + c.email : ''))),
+    $('c-lista').replaceChildren(...(cs.length ? cs.map(c => el('div', { class:'item' + (c.bloqueado ? ' bloq' : '') },
+      el('div', { class:'quien' }, avatar(c.nombre), el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, c.nombre, c.apodo ? el('span', { class:'mut', style:'font-weight:400' }, ` «${c.apodo}»`) : '', c.bloqueado ? el('span', { class:'etiqueta-bloq', title:'No aparece para facturar hasta que lo desbloquees' }, 'bloqueado') : ''), el('div', { class:'mut' }, `${c.documento} · ${c.iva}${servicioDe(c)}`, c.email ? ' · ' + c.email : ''))),
       el('div', { class:'row', style:'align-items:center' }, el('span', { class:'mut idc' }, '#' + c.id),
         el('button', { type:'button', onclick:() => editarCliente(c) }, 'Editar')))) : [el('div', { class:'mut' }, 'Todavía no hay clientes. Agregá el primero abajo.')]));
   } catch (e) { $('c-lista').replaceChildren(el('div', { class:'err' }, e.message)); }
@@ -652,42 +709,52 @@ async function cargarAgenda() {
     pintarAgenda(a);
   } catch (e) { $('t-agenda').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
-async function pintarAgenda(a) {
-  const box = $('t-agenda');
+let AG_VISTA = 'lista';   // 'lista' = vencimientos programados · 'form' = crear o editar uno
+function verAgenda(vista) { AG_VISTA = vista; if (vista === 'lista') EDITANDO = null; cargarAgenda(); }
+function itemAgenda(v) {
+  const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
+  return el('div', { class:'item item-ag' },
+    el('div', { class:'ag-cab' }, el('b', {}, v.cliente), el('span', { class:'ag-monto' }, pesos(v.importe)), el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado)),
+    el('div', {}, v.cliente_bloqueado ? el('span', { class:'etiqueta-bloq', title:'No se le propone facturar hasta que lo desbloquees en Clientes' }, 'cliente bloqueado') : '',
+      el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
+      el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
+    el('div', { class:'row' },
+      el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
+      el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar')));
+}
+async function formularioAgenda(a) {
   const clientes = await api('/api/clientes');
-  const nodos = [el('p', { class:'mut' }, 'Cargá las facturas que se repiten. Cuando llega la fecha, Clarita te lo propone arriba: no emite nada hasta que confirmes (en producción, con el código del mail).')];
-  if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos. Agregá el primero abajo.'));
-  for (const v of a.todas) {
-    const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
-    nodos.push(el('div', { class:'item' },
-      el('div', {}, el('b', {}, `${v.cliente} · ${pesos(v.importe)}`),
-        el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
-        el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
-      el('div', { class:'row' }, el('span', { class:'mes ' + estado, style:'padding:2px 8px' }, v.estado),
-        el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
-        el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar'))));
-  }
-  const cli = el('select', {}, ...clientes.map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
+  const cli = el('select', {}, ...clientes.filter(c => !c.bloqueado || (EDITANDO && EDITANDO.cliente_id === c.id)).map(c => el('option', { value:String(c.id) }, c.apodo ? `${c.nombre} («${c.apodo}»)` : c.nombre)));
   const imp = el('input', { inputmode:'decimal', placeholder:'ej: 350000' }), det = el('input', { placeholder:'ej: Alquiler de diciembre' });
   const srv = el('select', {}, el('option', { value:'' }, 'Automático (predeterminado)'), ...(META.puntos_venta || []).map(p => el('option', { value:String(p.numero) }, `${p.numero} · ${p.alias || p.actividad_nombre || 'sin nombre'}`)));
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
   const prox = el('input', { type:'date' }); prox.value = a.hoy;
   const msg = el('span', { class:'mut' });
-  const titulo = el('strong', {}, EDITANDO ? 'Editar vencimiento' : 'Nuevo vencimiento');
   if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = EDITANDO.importe; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
   const guardar = el('button', { class:'main', type:'button', onclick:async () => {
     msg.className = 'mut'; msg.textContent = '';
-    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); EDITANDO = null; cargarAgenda(); }
+    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); verAgenda('lista'); }
     catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
-  nodos.push(el('details', { class:'plegable', open:!!EDITANDO }, el('summary', {}, EDITANDO ? 'Editar vencimiento' : 'Agregar un vencimiento'),
+  return el('div', { class:'form-ag' },
+    el('strong', {}, EDITANDO ? `Editar vencimiento de ${EDITANDO.cliente}` : 'Nuevo vencimiento'),
+    el('p', { class:'mut' }, 'Una factura que se repite (o que va una sola vez). Cuando llega la fecha, Clarita te la propone: no emite nada hasta que confirmes.'),
     el('label', {}, 'Cliente'), cli,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
     el('label', {}, 'Detalle (opcional)'), det,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
-    el('p', {}, guardar, ' ', EDITANDO ? el('button', { type:'button', onclick:() => { EDITANDO = null; cargarAgenda(); } }, 'Cancelar edición') : '', ' ', msg)));
+    el('p', {}, guardar, ' ', el('button', { type:'button', onclick:() => verAgenda('lista') }, 'Cancelar'), ' ', msg));
+}
+async function pintarAgenda(a) {
+  const box = $('t-agenda');
+  if (EDITANDO) AG_VISTA = 'form';
+  const pestana = (clave, texto) => el('button', { type:'button', role:'tab', 'aria-selected':String(AG_VISTA === clave), onclick:() => { if (AG_VISTA !== clave || EDITANDO) { EDITANDO = null; verAgenda(clave); } } }, texto);
+  const nodos = [el('div', { class:'vistas', role:'tablist' }, pestana('lista', `Programados${a.todas.length ? ' · ' + a.todas.length : ''}`), pestana('form', EDITANDO ? 'Editando' : '+ Nuevo'))];
+  if (AG_VISTA === 'form') nodos.push(await formularioAgenda(a));
+  else if (!a.todas.length) nodos.push(el('div', { class:'mut' }, 'Todavía no hay vencimientos programados. ', el('button', { type:'button', onclick:() => verAgenda('form') }, 'Crear el primero')));
+  else nodos.push(...a.todas.map(itemAgenda));
   box.replaceChildren(...nodos);
 }
-function editarAgenda(v) { EDITANDO = v; cargarAgenda(); }
+function editarAgenda(v) { EDITANDO = v; AG_VISTA = 'form'; cargarAgenda(); }
 
 // ---------- Límites del Monotributo en la ficha ----------
 let LIM_FICHA = null;
@@ -902,7 +969,7 @@ $('fi-guardar').onclick = async () => {
 $('c-cancelar').onclick = () => { salirDeEdicionCliente(); $('c-msg').textContent = ''; };
 $('c-guardar').onclick = async () => {
   const m = $('c-msg'); m.className = 'mut'; m.textContent = '';
-  const cuerpo = { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value };
+  const cuerpo = { nombre:$('c-nombre').value, apodo:$('c-apodo').value, tipo:$('c-tipo').value, numero:$('c-nro').value, iva:$('c-iva').value, email:$('c-email').value, domicilio:$('c-dom').value, punto_venta:$('c-pv').value };
   try {
     const editando = CLIENTE_EDITANDO;
     const d = await api(editando ? '/api/clientes/editar' : '/api/clientes', editando ? { id:editando, ...cuerpo } : cuerpo);
@@ -912,9 +979,49 @@ $('c-guardar').onclick = async () => {
   } catch (e) { m.className = 'err'; m.textContent = e.message; }
 };
 
+// --- buscador de clientes del resumen: se elige de la lista o se escribe para aproximar ---
+let R_SEL = null, R_ACT = -1, R_LISTA = [];
+const sinAcentos = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function sugerencias(q) {
+  const palabras = sinAcentos(q).split(/\s+/).filter(Boolean), digitos = q.replace(/\D/g, '');
+  return CLIENTES.filter(c => {
+    const texto = sinAcentos(`${c.nombre} ${c.apodo || ''}`), doc = String(c.numero || '').replace(/\D/g, '');
+    return palabras.every(p => texto.includes(p)) || (digitos.length >= 3 && doc.includes(digitos));
+  });
+}
+function cerrarSug() { $('r-sug').classList.add('hide'); $('r-cli').setAttribute('aria-expanded', 'false'); R_ACT = -1; }
+function pintarSug() {
+  const q = $('r-cli').value.trim();
+  R_LISTA = (q ? sugerencias(q) : CLIENTES).slice(0, 8);
+  R_ACT = -1;
+  if (!R_LISTA.length) { cerrarSug(); return; }   // sin coincidencias no se muestra nada: un cartel taparía el botón «Ver resumen»
+  $('r-sug').replaceChildren(...R_LISTA.map(c => el('button', { type:'button', role:'option', onmousedown:(ev) => ev.preventDefault(), onclick:() => elegirCliente(c) },
+    el('span', {}, c.nombre), el('span', { class:'mut' }, c.apodo ? `«${c.apodo}»` : (c.numero || '')))));
+  $('r-sug').classList.remove('hide'); $('r-cli').setAttribute('aria-expanded', 'true');
+}
+function elegirCliente(c) { R_SEL = c.id; $('r-cli').value = c.nombre; $('r-limpiar').classList.remove('hide'); cerrarSug(); }
+function marcarSug(delta) {
+  const botones = [...$('r-sug').querySelectorAll('button')]; if (!botones.length) return;
+  R_ACT = (R_ACT + delta + botones.length) % botones.length;
+  botones.forEach((b, i) => b.classList.toggle('on', i === R_ACT)); botones[R_ACT].scrollIntoView({ block:'nearest' });
+}
+$('r-cli').addEventListener('focus', pintarSug);
+$('r-cli').addEventListener('input', () => { R_SEL = null; $('r-limpiar').classList.toggle('hide', !$('r-cli').value); pintarSug(); });
+$('r-cli').addEventListener('keydown', (ev) => {
+  const abierta = !$('r-sug').classList.contains('hide');
+  if (ev.key === 'ArrowDown') { ev.preventDefault(); if (!abierta) pintarSug(); marcarSug(1); }
+  else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (!abierta) pintarSug(); marcarSug(-1); }
+  else if (ev.key === 'Enter' && abierta && R_ACT >= 0) { ev.preventDefault(); elegirCliente(R_LISTA[R_ACT]); }
+  else if (ev.key === 'Enter') { ev.preventDefault(); $('r-ver').click(); }   // sin elegir de la lista: busca con lo escrito
+  else if (ev.key === 'Escape') cerrarSug();
+});
+$('r-limpiar').onclick = () => { R_SEL = null; $('r-cli').value = ''; $('r-limpiar').classList.add('hide'); cerrarSug(); $('r-cli').focus(); };
+document.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.combo')) cerrarSug(); });
+
 $('r-ver').onclick = async () => {
+  cerrarSug();
   try {
-    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value });
+    const d = await api('/api/resumen', { desde:$('r-desde').value, hasta:$('r-hasta').value, cliente:$('r-cli').value, cliente_ids: R_SEL ? [R_SEL] : null });
     $('r-out').replaceChildren(...resumenNodos(d));
   } catch (e) { $('r-out').replaceChildren(el('div', { class:'err' }, e.message)); }
 };
@@ -925,6 +1032,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   $('inicio').classList.toggle('hide', b.dataset.t !== 'facturas');   // el cuadro de facturar y los avisos son solo de Facturas
   if (b.dataset.t === 'facturas') window.scrollTo({ top:0, behavior:'smooth' }); else $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
+  if (b.dataset.t === 'resumen') cargarClientes();   // la lista del buscador tiene que estar al día
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
   if (b.dataset.t === 'ficha') { cargarEmergencia(); api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; }); }
@@ -962,7 +1070,6 @@ function ocultarApp() {
   document.querySelector('.tabs').classList.add('hide');
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
-  $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
   $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren(); $('inicio').classList.add('hide');
 }
 function pantallaSinConexion(e) {

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS clientes (
     email TEXT,
     domicilio TEXT,
     apodo TEXT,
+    bloqueado INTEGER NOT NULL DEFAULT 0,
+    punto_venta INTEGER,
     creado TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -160,6 +162,8 @@ CREATE TABLE IF NOT EXISTS clientes (
     email TEXT,
     domicilio TEXT,
     apodo TEXT,
+    bloqueado INTEGER NOT NULL DEFAULT 0,
+    punto_venta INTEGER,
     creado TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS facturas (
@@ -314,6 +318,12 @@ class Cliente:
     email: str | None
     domicilio: str | None
     apodo: str | None = None
+    bloqueado: bool = False
+    punto_venta: int | None = None     # servicio (punto de venta) con el que se le factura por defecto
+
+
+class ClienteNoEncontrado(LookupError):
+    """Lo escrito no coincide con ningún cliente (distinto de «coincide con varios»)."""
 
 
 def _normalizar(texto: str) -> str:
@@ -385,6 +395,8 @@ class DB:
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS pdf_datos BYTEA")
             self._ejecutar("ALTER TABLE emisores ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT ''")
             self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS apodo TEXT")
+            self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS bloqueado INTEGER NOT NULL DEFAULT 0")
+            self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS punto_venta INTEGER")
             self._ejecutar("ALTER TABLE sesiones ADD COLUMN IF NOT EXISTS nombre TEXT")
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS origen TEXT NOT NULL DEFAULT 'clarita'")
         else:
@@ -402,6 +414,10 @@ class DB:
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(clientes)")]
             if "apodo" not in cols:
                 self.con.execute("ALTER TABLE clientes ADD COLUMN apodo TEXT")
+            if "bloqueado" not in cols:
+                self.con.execute("ALTER TABLE clientes ADD COLUMN bloqueado INTEGER NOT NULL DEFAULT 0")
+            if "punto_venta" not in cols:
+                self.con.execute("ALTER TABLE clientes ADD COLUMN punto_venta INTEGER")
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(sesiones)")]
             if "nombre" not in cols:
                 self.con.execute("ALTER TABLE sesiones ADD COLUMN nombre TEXT")
@@ -453,12 +469,12 @@ class DB:
                 raise ValueError(f"El apodo «{apodo}» ya lo usa {c.nombre}. Elegí otro.")
         return apodo
 
-    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None, apodo=None) -> Cliente:
+    def agregar_cliente(self, nombre, doc_tipo, doc_nro, condicion_iva, email=None, domicilio=None, apodo=None, punto_venta=None) -> Cliente:
         apodo = self._apodo_libre(apodo)
         nuevo = self._insertar(
-            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio, apodo) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio, apodo),
+            "INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva, email, domicilio, apodo, punto_venta) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (nombre.strip(), doc_tipo, int(doc_nro), condicion_iva, email, domicilio, apodo, int(punto_venta) if punto_venta else None),
         )
         return self.cliente(nuevo)
 
@@ -486,15 +502,40 @@ class DB:
                              "el nombre, el documento o la condición de IVA (así la factura sale con los datos que viste en el mail).")
         if campos.get("apodo") is not None:   # "" borra el apodo; None significa "no tocar"
             nuevos["apodo"] = self._apodo_libre(campos["apodo"], cliente_id)
+        if "punto_venta" in campos:           # vacío o None = sin servicio propio (usa el predeterminado de la ficha)
+            nuevos["punto_venta"] = int(campos["punto_venta"]) if campos["punto_venta"] else None
         if nuevos:
             sets = ", ".join(f"{k} = ?" for k in nuevos)
             self._ejecutar(f"UPDATE clientes SET {sets} WHERE id = ?", (*nuevos.values(), cliente_id))
             self.con.commit()
         return self.cliente(cliente_id)
 
+    def facturas_de_cliente(self, cliente_id: int) -> int:
+        return self._ejecutar("SELECT COUNT(*) AS n FROM facturas WHERE cliente_id = ?", (cliente_id,)).fetchone()["n"]
+
+    def cantidad_facturas_por_cliente(self) -> dict[int, int]:
+        return {f["cliente_id"]: f["n"] for f in self._ejecutar("SELECT cliente_id, COUNT(*) AS n FROM facturas GROUP BY cliente_id")}
+
+    def bloquear_cliente(self, cliente_id: int, bloqueado: bool) -> Cliente:
+        """Un cliente bloqueado sigue en la lista y en el historial, pero no se le puede facturar hasta desbloquearlo."""
+        self.cliente(cliente_id)  # avisa si no existe
+        self._ejecutar("UPDATE clientes SET bloqueado = ? WHERE id = ?", (1 if bloqueado else 0, cliente_id))
+        self.con.commit()
+        return self.cliente(cliente_id)
+
     def borrar_cliente(self, cliente_id: int) -> None:
-        if self._ejecutar("SELECT 1 FROM facturas WHERE cliente_id = ?", (cliente_id,)).fetchone():
-            raise ValueError("El cliente tiene facturas emitidas; no se puede borrar.")
+        """Solo se borra a un cliente al que nunca se le facturó. Si tiene facturas, lo que se puede hacer es bloquearlo."""
+        c = self.cliente(cliente_id)  # avisa si no existe
+        n = self.facturas_de_cliente(cliente_id)
+        if n:
+            raise ValueError(f"{c.nombre} tiene {n} factura{'s' if n != 1 else ''} emitida{'s' if n != 1 else ''}: no se puede borrar. "
+                             "Si no querés facturarle más, bloquealo.")
+        if self.pedidos_abiertos(cliente_id):
+            raise ValueError(f"{c.nombre} tiene un pedido de factura sin confirmar. Cancelalo antes de borrarlo.")
+        en_agenda = self._ejecutar("SELECT COUNT(*) AS n FROM agenda WHERE cliente_id = ?", (cliente_id,)).fetchone()["n"]
+        if en_agenda:
+            raise ValueError(f"{c.nombre} tiene {en_agenda} vencimiento{'s' if en_agenda != 1 else ''} en la Agenda. Borralo{'s' if en_agenda != 1 else ''} primero o bloqueá al cliente.")
+        self._ejecutar("DELETE FROM pedidos WHERE cliente_id = ?", (cliente_id,))   # los que quedan ya se cancelaron o vencieron
         self._ejecutar("DELETE FROM clientes WHERE id = ?", (cliente_id,))
         self.con.commit()
 
@@ -508,30 +549,61 @@ class DB:
         return [_cliente(f) for f in self._ejecutar("SELECT * FROM clientes ORDER BY nombre").fetchall()]
 
     def buscar_cliente(self, texto: str) -> Cliente:
-        """Busca por id, documento, apodo o nombre (sin importar mayúsculas ni acentos)."""
+        """Busca por id, documento, apodo o nombre (sin importar mayúsculas ni acentos). Un cliente bloqueado no se puede facturar."""
+        todos = self.clientes()
+        try:
+            return self._buscar(texto, [c for c in todos if not c.bloqueado])
+        except ClienteNoEncontrado:
+            bloqueados = [c for c in todos if c.bloqueado]
+            if bloqueados:
+                try:
+                    b = self._buscar(texto, bloqueados)
+                except ClienteNoEncontrado:
+                    raise ClienteNoEncontrado(f"No encontré ningún cliente que coincida con '{texto.strip()}'.") from None
+                raise LookupError(f"El cliente {b.nombre} está bloqueado. Desbloquealo en Clientes para volver a facturarle.") from None
+            raise
+
+    def _buscar(self, texto: str, pool: list[Cliente]) -> Cliente:
         texto = texto.strip()
         if texto.startswith("#") and texto[1:].isdigit():
-            return self.cliente(int(texto[1:]))
-        todos = self.clientes()
+            hallado = next((c for c in pool if c.id == int(texto[1:])), None)
+            if hallado is None:
+                raise ClienteNoEncontrado(f"No existe el cliente {texto}.")
+            return hallado
         digitos = texto.replace("-", "").replace(".", "")
         if digitos.isdigit():
-            por_doc = [c for c in todos if str(c.doc_nro) == digitos]
+            por_doc = [c for c in pool if str(c.doc_nro) == digitos]
             if len(por_doc) == 1:
                 return por_doc[0]
         q = _normalizar(texto)
-        por_apodo = [c for c in todos if c.apodo and _clave_apodo(c.apodo) == _clave_apodo(texto)]   # el apodo exacto manda
+        por_apodo = [c for c in pool if c.apodo and _clave_apodo(c.apodo) == _clave_apodo(texto)]   # el apodo exacto manda
         if len(por_apodo) == 1:
             return por_apodo[0]
-        exactos = [c for c in todos if _normalizar(c.nombre) == q]
+        exactos = [c for c in pool if _normalizar(c.nombre) == q]
         if len(exactos) == 1:
             return exactos[0]
-        parciales = [c for c in todos if all(p in _normalizar(f"{c.nombre} {c.apodo or ''}") for p in q.split())]
+        parciales = [c for c in pool if all(p in _normalizar(f"{c.nombre} {c.apodo or ''}") for p in q.split())]
         if len(parciales) == 1:
             return parciales[0]
         if not parciales:
-            raise LookupError(f"No encontré ningún cliente que coincida con '{texto}'.")
+            raise ClienteNoEncontrado(f"No encontré ningún cliente que coincida con '{texto}'.")
         nombres = "; ".join(f"#{c.id} {c.nombre}" + (f" («{c.apodo}»)" if c.apodo else "") for c in parciales)
         raise LookupError(f"Hay varios clientes que coinciden con '{texto}': {nombres}. Usá #id.")
+
+    def buscar_clientes(self, texto: str) -> list[Cliente]:
+        """Todos los clientes que coinciden con lo escrito (nombre, apodo o documento), sin importar mayúsculas ni acentos.
+
+        A diferencia de `buscar_cliente`, no pide que haya uno solo: sirve para filtrar y sumar (resúmenes).
+        """
+        texto = texto.strip()
+        if texto.startswith("#") and texto[1:].isdigit():
+            return [self.cliente(int(texto[1:]))]
+        todos = self.clientes()
+        digitos = texto.replace("-", "").replace(".", "").replace(" ", "")
+        if digitos.isdigit() and len(digitos) >= 3:
+            return [c for c in todos if digitos in str(c.doc_nro)]
+        palabras = _normalizar(texto).split()
+        return [c for c in todos if all(p in _normalizar(f"{c.nombre} {c.apodo or ''}") for p in palabras)]
 
     # --- pedidos de factura (con confirmación por código) ---
     def crear_pedido(self, cliente_id, importe, detalle=None, desde=None, hasta=None, punto_venta=None) -> int:
@@ -569,8 +641,8 @@ class DB:
         return cur.rowcount == 1
 
     # --- resúmenes ---
-    def resumen(self, desde: str, hasta: str, ambiente: str, cliente_id: int | None = None) -> dict:
-        """Total facturado entre dos fechas (ISO, inclusive) y desglose por cliente."""
+    def resumen(self, desde: str, hasta: str, ambiente: str, cliente_id: int | None = None, cliente_ids: list[int] | None = None) -> dict:
+        """Total facturado entre dos fechas (ISO, inclusive) y desglose por cliente. Se puede acotar a uno o a varios clientes."""
         sql = (
             "SELECT c.id AS cliente_id, c.nombre AS cliente, COUNT(*) AS cantidad, "
             "SUM(f.importe) AS total FROM facturas f JOIN clientes c ON c.id = f.cliente_id "
@@ -580,6 +652,12 @@ class DB:
         if cliente_id is not None:
             sql += " AND c.id = ?"
             params.append(cliente_id)
+        if cliente_ids is not None:
+            if not cliente_ids:
+                sql += " AND 1 = 0"
+            else:
+                sql += f" AND c.id IN ({', '.join('?' for _ in cliente_ids)})"
+                params.extend(int(i) for i in cliente_ids)
         sql += " GROUP BY c.id, c.nombre ORDER BY total DESC"
         filas = [
             {"cliente_id": f["cliente_id"], "cliente": f["cliente"], "cantidad": f["cantidad"], "total": Decimal(str(f["total"]))}
@@ -935,10 +1013,12 @@ def _cliente(fila) -> Cliente:
         email=fila["email"],
         domicilio=fila["domicilio"],
         apodo=fila["apodo"],
+        bloqueado=bool(fila["bloqueado"]),
+        punto_venta=fila["punto_venta"],
     )
 
 
-_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio", "apodo")
+_COLS_CLIENTE = ("id", "nombre", "doc_tipo", "doc_nro", "condicion_iva", "email", "domicilio", "apodo", "bloqueado", "punto_venta")
 _COLS_FACTURA = (
     "id", "cliente_id", "ambiente", "fecha", "punto_venta", "tipo_cbte", "numero",
     "importe", "concepto", "descripcion", "cae", "cae_vto", "pdf",

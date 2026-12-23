@@ -1521,12 +1521,12 @@ def test_ficha_no_lista_la_tabla_de_categorias_y_muestra_la_info_de_la_elegida()
     assert html.index('id="fi-cat"') < html.index('id="fi-lim"') < html.index('id="fi-iibb"')   # pegada al desplegable
 
 
-def test_boton_de_panico_esta_dentro_de_mi_ficha():
+def test_no_hay_boton_de_panico_y_el_corte_de_emergencia_va_con_codigo():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="panico"' not in html and "PÁNICO: bloquear todo" not in html and "/api/panico" not in html
     ficha = html[html.index('<section id="t-ficha"'):]
     ficha = ficha[: ficha.index("</section>")]
-    assert 'id="panico"' in ficha and html.count('id="panico"') == 1           # único, y adentro de la pestaña Mi ficha
-    assert "Zona de emergencia" in ficha
+    assert "Zona de emergencia" in ficha and 'id="em-generar"' in ficha and 'href="/emergencia"' in ficha
 
 
 def test_el_javascript_de_la_pagina_no_tiene_errores_de_sintaxis(tmp_path):
@@ -1871,9 +1871,9 @@ def test_cada_menu_muestra_solo_lo_suyo():
         assert pieza in inicio, pieza
     assert "$('inicio').classList.toggle('hide', b.dataset.t !== 'facturas')" in html
     # los formularios que casi no se usan arrancan plegados
-    for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Agregar un vencimiento'):
+    for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Nuevo vencimiento'):
         assert pieza in html, pieza
-    assert html.count('class="plegable"') + html.count("class:'plegable'") >= 5
+    assert html.count('class="plegable"') + html.count("class:'plegable'") >= 4
     # lo que se muestra desde otra pestaña (resultados, pánico) te lleva a Facturas en vez de quedar escondido
     assert "irA('facturas');   // los resultados se muestran en Facturas" in html
 
@@ -2163,3 +2163,280 @@ def test_web_periodo_elegido_en_la_pagina(web):
     assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 200
     xml = next(cuerpo for accion, cuerpo in reversed(f.wsfe.sesion.pedidos) if "FECAESolicitar" in accion)
     assert "<ar:FchServDesde>20261001</ar:FchServDesde>" in xml and "<ar:FchServHasta>20261031</ar:FchServHasta>" in xml
+
+
+# --- resumen: buscador de clientes (elegir o escribir para aproximar) ---
+def _clientes_para_resumen(f, cfg):
+    ficha.sembrar(cfg, f.db)
+    ids = {}
+    for nombre, doc, apodo in (("Ana Pérez", 20111111112, None), ("Ana María Gómez", 20222222223, "anita"), ("Pedro Díaz", 20333333334, "el flaco")):
+        c = f.db.agregar_cliente(nombre, 80, doc, 5)
+        if apodo:
+            f.db._ejecutar("UPDATE clientes SET apodo = ? WHERE id = ?", (apodo, c.id)); f.db.con.commit()
+        ids[nombre] = c.id
+    for i, (nombre, importe) in enumerate((("Ana Pérez", 1000.0), ("Ana María Gómez", 2000.0), ("Pedro Díaz", 4000.0)), start=1):
+        f.db.registrar_factura(cliente_id=ids[nombre], ambiente=cfg.ambiente, fecha="2026-12-10", punto_venta=1, tipo_cbte=11, numero=i,
+                               importe=importe, concepto=2, descripcion=None, cae=f"7000000000000{i}", cae_vto="2027-01-10", pdf=None)
+    return ids
+
+
+def test_buscar_clientes_devuelve_todos_los_que_coinciden(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    ids = _clientes_para_resumen(f, cfg)
+    nombres = lambda t: sorted(c.nombre for c in f.db.buscar_clientes(t))  # noqa: E731
+    assert nombres("ana") == ["Ana María Gómez", "Ana Pérez"] and nombres("ANA MARIA") == ["Ana María Gómez"]
+    assert "Ana Pérez" in nombres("perez") and nombres("ana perez") == ["Ana Pérez"]   # el entorno de prueba ya trae a un José Pérez
+    assert nombres("flaco") == ["Pedro Díaz"] and nombres("anita") == ["Ana María Gómez"]
+    assert nombres("2022222") == ["Ana María Gómez"] and nombres("#%d" % ids["Pedro Díaz"]) == ["Pedro Díaz"]
+    assert nombres("zzz") == [] and set(ids) <= set(nombres(""))
+
+
+def test_web_resumen_por_texto_aproximado_suma_a_todos_los_que_coinciden(web):
+    c, post, f, cfg = web
+    ids = _clientes_para_resumen(f, cfg)
+    base = {"desde": "2026-12-01", "hasta": "2026-12-31"}
+    todos = post("/api/resumen", base).get_json()
+    assert todos["cantidad"] == 3 and todos["total"] == "7000.00" and todos["filtro"] is None
+    anas = post("/api/resumen", {**base, "cliente": "ana"}).get_json()
+    assert anas["cantidad"] == 2 and anas["total"] == "3000.00" and "2 clientes coinciden con «ana»" in anas["filtro"]
+    assert {x["cliente"] for x in anas["por_cliente"]} == {"Ana Pérez", "Ana María Gómez"}
+    uno = post("/api/resumen", {**base, "cliente": "pedro"}).get_json()
+    assert uno["total"] == "4000.00" and uno["filtro"] is None
+    # elegido de la lista: manda el id, aunque el texto sea ambiguo
+    elegido = post("/api/resumen", {**base, "cliente": "ana", "cliente_ids": [ids["Ana Pérez"]]}).get_json()
+    assert elegido["total"] == "1000.00" and [x["cliente"] for x in elegido["por_cliente"]] == ["Ana Pérez"]
+    sin = post("/api/resumen", {**base, "cliente": "nadie"})
+    assert sin.status_code == 400 and "No encontré ningún cliente" in sin.get_json()["error"]
+    assert post("/api/resumen", {**base, "cliente_ids": [99999]}).status_code == 400
+
+
+def test_pagina_resumen_tiene_buscador_de_clientes():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('role="combobox"', 'id="r-sug"', "function sugerencias", "cliente_ids: R_SEL ? [R_SEL] : null", "d.filtro"):
+        assert pieza in html, pieza
+
+
+# --- clientes: bloquear y borrar ---
+def test_cliente_bloqueado_no_se_puede_facturar_pero_sigue_en_el_historial(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    jose = db.clientes()[0]
+    otra = db.agregar_cliente("Ana Pérez", 80, 20111111112, 5)
+    assert db.bloquear_cliente(jose.id, True).bloqueado is True
+    for texto in ("jose", "José Pérez", f"#{jose.id}", "30123456"):
+        with pytest.raises(LookupError, match="José Pérez está bloqueado"):
+            db.buscar_cliente(texto)
+    with pytest.raises(LookupError, match="No encontré"):
+        db.buscar_cliente("nadie")                    # algo que no existe sigue diciendo lo de siempre
+    assert db.buscar_cliente("ana").id == otra.id     # los demás no se afectan
+    assert [c.nombre for c in db.buscar_clientes("jose")] == ["José Pérez"]     # el resumen y el historial lo siguen viendo
+    with pytest.raises(LookupError, match="bloqueado"):
+        f.facturar("jose", 1000)
+    with pytest.raises(LookupError, match="bloqueado"):
+        pedir()
+    assert db.facturas() == []
+    db.bloquear_cliente(jose.id, False)
+    assert db.buscar_cliente("jose").id == jose.id and not db.cliente(jose.id).bloqueado
+
+
+def test_bloquear_a_un_cliente_con_un_pedido_pendiente_frena_la_emision(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    pid = pedir()
+    f.db.bloquear_cliente(f.db.clientes()[0].id, True)
+    with pytest.raises(LookupError, match="bloqueado"):
+        pedidos.confirmar(cfg, f.db, f, pid, _codigo(mails))
+    assert f.db.facturas() == []
+
+
+def test_un_bloqueado_no_tapa_un_ambiguo_entre_los_activos(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    a1, a2 = db.agregar_cliente("Ana Uno", 80, 20111111112, 5), db.agregar_cliente("Ana Dos", 80, 20222222223, 5)
+    a3 = db.agregar_cliente("Ana Tres", 80, 20333333334, 5)
+    db.bloquear_cliente(a3.id, True)
+    with pytest.raises(LookupError, match="Hay varios clientes"):
+        db.buscar_cliente("ana")
+
+
+def test_borrar_cliente_solo_si_nunca_se_le_facturo(pedidos_env):
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    jose = db.clientes()[0]
+    nuevo = db.agregar_cliente("Sin Facturas SA", 80, 30500010912, 1)
+    # con un pedido sin confirmar o un vencimiento en la agenda, primero hay que resolverlos
+    pid = pedidos.pedir(cfg, db, "sin facturas", "1000", enviar=lambda *a: None)
+    with pytest.raises(ValueError, match="pedido de factura sin confirmar"):
+        db.borrar_cliente(nuevo.id)
+    db.actualizar_pedido(pid, estado="cancelado")
+    db.agregar_agenda(nuevo.id, 1000, None, None, "unica", "2026-12-30")
+    with pytest.raises(ValueError, match="1 vencimiento en la Agenda"):
+        db.borrar_cliente(nuevo.id)
+    db._ejecutar("DELETE FROM agenda WHERE cliente_id = ?", (nuevo.id,)); db.con.commit()
+    db.borrar_cliente(nuevo.id)                                  # los pedidos ya cancelados se van con él
+    assert nuevo.id not in [c.id for c in db.clientes()]
+    with pytest.raises(LookupError):
+        db.cliente(nuevo.id)
+    with pytest.raises(LookupError):
+        db.pedido(pid)
+    # con facturas: no, y lo que queda es bloquearlo
+    pid2 = pedir()
+    pedidos.confirmar(cfg, db, f, pid2, _codigo(mails))
+    assert db.facturas_de_cliente(jose.id) == 1
+    with pytest.raises(ValueError, match="1 factura emitida: no se puede borrar. Si no querés facturarle más, bloquealo"):
+        db.borrar_cliente(jose.id)
+    assert db.cantidad_facturas_por_cliente() == {jose.id: 1}
+
+
+def test_web_clientes_bloquear_y_borrar(web):
+    c, post, f, cfg = web
+    base = "http://127.0.0.1:8765"
+    ficha.sembrar(cfg, f.db)
+    libre = f.db.agregar_cliente("Libre SA", 80, 30500010912, 1)
+    usado = f.db.agregar_cliente("Usado SA", 80, 30711111118, 1)
+    f.db.registrar_factura(cliente_id=usado.id, ambiente=cfg.ambiente, fecha="2026-12-01", punto_venta=1, tipo_cbte=11, numero=1,
+                           importe=10.0, concepto=2, descripcion=None, cae="70000000000001", cae_vto="2027-01-10", pdf=None)
+    lista = {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}
+    assert lista[libre.id]["facturas"] == 0 and lista[usado.id]["facturas"] == 1 and lista[usado.id]["bloqueado"] is False
+    r = post("/api/clientes/bloquear", {"id": usado.id, "bloqueado": True}).get_json()
+    assert r["bloqueado"] is True
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[usado.id]["bloqueado"] is True
+    assert "usado sa" in post("/api/decir", {"frase": "facturale 1000 a usado sa"}).get_json()["error"].lower()
+    assert post("/api/clientes/bloquear", {"id": usado.id, "bloqueado": False}).get_json()["bloqueado"] is False
+    bad = post("/api/clientes/borrar", {"id": usado.id})
+    assert bad.status_code == 400 and "1 factura emitida" in bad.get_json()["error"]
+    assert post("/api/clientes/borrar", {"id": libre.id}).get_json()["nombre"] == "Libre SA"
+    assert libre.id not in {x["id"] for x in c.get("/api/clientes", base_url=base).get_json()}
+    assert post("/api/clientes/borrar", {"id": 99999}).status_code == 400 and post("/api/clientes/bloquear", {}).status_code == 400
+    eventos = [a["evento"] for a in f.db.auditoria(20)]
+    assert {"cliente_bloqueado", "cliente_desbloqueado", "cliente_borrado"} <= set(eventos)
+
+
+def test_agenda_no_propone_facturar_a_un_cliente_bloqueado(web):
+    from clarita import agenda, avisos
+
+    c, post, f, cfg = web
+    ficha.sembrar(cfg, f.db)
+    cli = f.db.agregar_cliente("Alquiler SA", 80, 30500010912, 1)
+    f.db.agregar_agenda(cli.id, 80000, "alquiler", None, "mensual", "2026-12-01")
+    hoy = date(2026, 12, 22)
+    assert [v["cliente"] for v in agenda.listar(f.db, hoy) if v["estado"] == "vencida"] == ["Alquiler SA"]
+    assert len(avisos._agenda(f.db, hoy)) == 1
+    f.db.bloquear_cliente(cli.id, True)
+    item = agenda.listar(f.db, hoy)[0]
+    assert item["cliente_bloqueado"] is True and avisos._agenda(f.db, hoy) == []
+    pedido = post("/api/agenda/preparar", {"id": item["id"]})
+    assert pedido.status_code == 400 and "bloqueado" in pedido.get_json()["error"]
+
+
+def test_la_base_vieja_gana_la_columna_bloqueado_y_la_migracion_la_conserva(tmp_path):
+    import sqlite3
+
+    from clarita.db import DB, copiar
+
+    viejo = tmp_path / "viejo.db"
+    con = sqlite3.connect(viejo)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, doc_nro INTEGER NOT NULL, "
+                "condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT (datetime('now')))")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit(); con.close()
+    db = DB(str(viejo))
+    assert db.clientes()[0].bloqueado is False and db.bloquear_cliente(1, True).bloqueado is True
+    copia = DB(str(tmp_path / "copia.db"))
+    copiar(db, copia)
+    assert copia.cliente(1).bloqueado is True
+
+
+def test_pagina_clientes_ofrece_bloquear_y_borrar():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('id="c-acciones"', "/api/clientes/bloquear", "/api/clientes/borrar", "c.facturas > 0", "etiqueta-bloq", "Bloquear para facturar", "cliente_bloqueado"):
+        assert pieza in html, pieza
+
+
+def test_pagina_agenda_separa_programados_y_nuevo_vencimiento():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ("let AG_VISTA = 'lista'", "function verAgenda", "function formularioAgenda", "function itemAgenda", "class:'vistas'",
+                  "Programados", "'Nuevo vencimiento'", "Crear el primero", "if (EDITANDO) AG_VISTA = 'form'",
+                  "verAgenda('lista'); }"):    # al guardar vuelve a la lista
+        assert pieza in html, pieza
+    i = html.index("async function pintarAgenda")
+    assert "itemAgenda" in html[i:i + 1500] and "formularioAgenda(a)" in html[i:i + 1500]
+    assert "Agregar un vencimiento" not in html     # ya no es un desplegable apretado debajo de la lista
+
+
+# --- servicio (punto de venta) por defecto de cada cliente ---
+def test_el_servicio_del_cliente_manda_sobre_el_predeterminado_pero_no_sobre_lo_que_elegis(web):
+    c, post, f, cfg = web
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(3, cfg.ambiente, None, "Inmobiliaria", "inmobiliario", True)
+    db.guardar_punto_venta(4, cfg.ambiente, None, "Profesional", "profesional", False)
+    ana = db.agregar_cliente("Ana Gómez", 96, 30123457, 5, punto_venta=4)
+    sin = db.agregar_cliente("Beto Ruiz", 96, 30123458, 5)
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=ana.punto_venta) == 4            # el del cliente
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=sin.punto_venta) == 3            # sin servicio propio: el predeterminado
+    assert ficha.elegir_punto_venta(db, cfg, 3, cliente_pv=4) == 3                       # lo que elegís al pedir manda
+    assert ficha.elegir_punto_venta(db, cfg, texto="facturale a ana inmobiliario", cliente_pv=4) == 3   # y lo que decís en la frase
+    assert ficha.elegir_punto_venta(db, cfg, cliente_pv=99) == 3                         # uno que no existe en este ambiente no frena nada
+    # de punta a punta, por la frase: a Ana le sale por el 4; a Beto, por el 3; y con el servicio nombrado, por ese
+    d = post("/api/decir", {"frase": "facturale 1000 a ana"}).get_json()
+    assert d["punto_venta"] == 4 and d["servicio"] == "profesional", d
+    assert post("/api/decir", {"frase": "facturale 1000 a beto"}).get_json()["punto_venta"] == 3
+    assert post("/api/decir", {"frase": "facturale 1000 a ana inmobiliario"}).get_json()["punto_venta"] == 3
+    # y desde la Agenda, un vencimiento sin servicio usa el del cliente
+    ag = db.agregar_agenda(ana.id, 5000, None, None, "unica", "2026-12-01")
+    assert post("/api/agenda/preparar", {"id": ag}).get_json()["punto_venta"] == 4
+
+
+def test_web_cliente_con_servicio_por_defecto(web):
+    c, post, f, cfg = web
+    base = "http://127.0.0.1:8765"
+    db = f.db
+    ficha.sembrar(cfg, db)
+    db.guardar_punto_venta(4, cfg.ambiente, None, "Profesional", "profesional", False)
+    nuevo = post("/api/clientes", {"nombre": "Con Servicio SA", "tipo": "cuit", "numero": "30500010912", "iva": "ri", "punto_venta": "4"})
+    assert nuevo.status_code == 200, nuevo.get_json()
+    cid = nuevo.get_json()["id"]
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[cid]["punto_venta"] == 4
+    malo = post("/api/clientes", {"nombre": "Otro SA", "tipo": "cuit", "numero": "20123456786", "iva": "ri", "punto_venta": "77"})
+    assert malo.status_code == 400 and "77" in malo.get_json()["error"]                 # no está en la ficha
+    datos = {"id": cid, "nombre": "Con Servicio SA", "tipo": "cuit", "numero": "30500010912", "iva": "ri"}
+    assert post("/api/clientes/editar", {**datos, "punto_venta": "4"}).status_code == 200      # dejarlo como está siempre se puede
+    assert post("/api/clientes/editar", {**datos, "punto_venta": ""}).status_code == 200       # vacío = automático
+    assert db.cliente(cid).punto_venta is None
+    assert {x["id"]: x for x in c.get("/api/clientes", base_url=base).get_json()}[cid]["punto_venta"] is None
+
+
+def test_servicio_del_cliente_en_la_base(tmp_path):
+    from clarita.db import DB
+
+    db = DB(str(tmp_path / "pv.db"))
+    con = db.agregar_cliente("Con servicio", 96, 30123457, 5, punto_venta=4)
+    assert con.punto_venta == 4 and db.agregar_cliente("Sin servicio", 99, 0, 5).punto_venta is None
+    assert db.editar_cliente(con.id, punto_venta=None).punto_venta is None          # None = quitar
+    assert db.editar_cliente(con.id, punto_venta=3).punto_venta == 3
+    assert db.editar_cliente(con.id, nombre="Con servicio SA").punto_venta == 3     # editar otra cosa no lo toca
+
+
+def test_la_base_vieja_gana_la_columna_punto_venta_del_cliente(tmp_path):
+    import sqlite3
+
+    from clarita.db import DB, copiar
+
+    viejo = tmp_path / "viejo2.db"
+    con = sqlite3.connect(viejo)
+    con.execute("CREATE TABLE clientes (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, doc_tipo INTEGER NOT NULL, doc_nro INTEGER NOT NULL, "
+                "condicion_iva INTEGER NOT NULL, email TEXT, domicilio TEXT, creado TEXT NOT NULL DEFAULT (datetime('now')))")
+    con.execute("INSERT INTO clientes (nombre, doc_tipo, doc_nro, condicion_iva) VALUES ('Viejo SA', 80, 30500010912, 1)")
+    con.commit(); con.close()
+    db = DB(str(viejo))
+    assert db.clientes()[0].punto_venta is None
+    db.editar_cliente(1, punto_venta=4)
+    copia = DB(str(tmp_path / "copia2.db"))
+    copiar(db, copia)
+    assert copia.cliente(1).punto_venta == 4
+
+
+def test_pagina_clientes_tiene_el_servicio_por_defecto():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    for pieza in ('id="c-pv"', "function llenarServicioCliente", "function servicioDe", "punto_venta:$('c-pv').value", "llenarServicioCliente(c.punto_venta)"):
+        assert pieza in html, pieza
