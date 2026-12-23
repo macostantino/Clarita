@@ -2031,3 +2031,9 @@ def test_web_leer_pdf_propone_sin_guardar(web):
     assert r.json["numero"] == cuit and r.json["id"] is None
     assert len(f.db.clientes()) == antes
     assert post("/api/clientes/leer-pdf", {"pdf": "%%%"}).status_code == 400
+
+
+def test_web_icono_para_el_iphone(web):
+    c = web[0]
+    r = c.get("/apple-touch-icon.png", base_url="http://127.0.0.1:8765")
+    assert r.status_code == 200 and r.data.startswith(b"\x89PNG")

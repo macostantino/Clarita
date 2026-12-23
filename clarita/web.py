@@ -28,6 +28,7 @@ from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
 
 HTML = Path(__file__).with_name("static") / "index.html"
+ICONO = HTML.with_name("icono-180.png")
 CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
@@ -126,7 +127,7 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None) 
 
 
 COOKIE = "clarita_sesion"
-RUTAS_ABIERTAS = {"/", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
+RUTAS_ABIERTAS = {"/", "/apple-touch-icon.png", "/api/auth/estado", "/api/auth/registro/opciones", "/api/auth/registro/verificar",
                   "/api/auth/login/opciones", "/api/auth/login/verificar",
                   "/api/auth/totp/alta", "/api/auth/totp/confirmar", "/api/auth/totp/login"}
 
@@ -194,6 +195,10 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
 
         envoltura.__name__ = fn.__name__
         return envoltura
+
+    @app.get("/apple-touch-icon.png")   # el iPhone lo pide al agregar a la pantalla de inicio, sin sesión
+    def icono():
+        return send_file(ICONO, mimetype="image/png")
 
     @app.get("/")
     def inicio():

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0E6B63"/><stop offset=".55" stop-color="#2F9C8A"/><stop offset="1" stop-color="#FF7A59"/></linearGradient>
+    <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B3A2A"/><stop offset="1" stop-color="#43231C"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#f)"/>
+  <circle cx="256" cy="246" r="204" fill="#fff" opacity=".12"/>
+  <!-- pelo de atrás -->
+  <path d="M256 62C160 62 112 134 112 226c0 70-8 112-36 142 46 22 100 14 124-12h112c24 26 78 34 124 12-28-30-36-72-36-142 0-92-48-164-144-164z" fill="url(#p)"/>
+  <!-- cuello y ropa -->
+  <path d="M222 310h68v70h-68z" fill="#EBAA88"/>
+  <path d="M82 512c6-92 64-138 140-150l34 44 34-44c76 12 134 58 140 150z" fill="#16201C"/>
+  <path d="M222 362l34 44 34-44-12-6h-44z" fill="#F6C3A2"/>
+  <path d="M222 362l34 44-30 30-30-66zM290 362l-34 44 30 30 30-66z" fill="#fff"/>
+  <!-- cara -->
+  <ellipse cx="256" cy="232" rx="100" ry="112" fill="#F6C3A2"/>
+  <!-- flequillo -->
+  <path d="M152 232c-8-98 36-148 108-148 66 0 112 46 102 144-30-12-58-42-70-80-30 46-78 76-140 84z" fill="url(#p)"/>
+  <!-- ojos, anteojos, sonrisa -->
+  <g fill="#2B1A16"><ellipse cx="214" cy="240" rx="10" ry="13"/><ellipse cx="298" cy="240" rx="10" ry="13"/></g>
+  <g fill="#fff"><circle cx="218" cy="235" r="3.5"/><circle cx="302" cy="235" r="3.5"/></g>
+  <g fill="none" stroke="#C2456B" stroke-width="8"><rect x="180" y="214" width="68" height="54" rx="24"/><rect x="264" y="214" width="68" height="54" rx="24"/><path d="M248 234q8-8 16 0"/></g>
+  <g fill="#FF7A59" opacity=".35"><ellipse cx="188" cy="284" rx="18" ry="11"/><ellipse cx="324" cy="284" rx="18" ry="11"/></g>
+  <path d="M222 294q34 40 68 0z" fill="#fff" stroke="#B5473F" stroke-width="8" stroke-linejoin="round"/>
+  <!-- vincha con micrófono -->
+  <path d="M148 232C142 120 196 74 256 74s114 46 108 158" fill="none" stroke="#FFF4E8" stroke-width="14" stroke-linecap="round"/>
+  <rect x="134" y="214" width="34" height="68" rx="17" fill="#FFF4E8"/><rect x="344" y="214" width="34" height="68" rx="17" fill="#FFF4E8"/>
+  <path d="M151 278c4 40 26 58 58 58" fill="none" stroke="#FFF4E8" stroke-width="10" stroke-linecap="round"/>
+  <rect x="200" y="325" width="34" height="22" rx="11" fill="#FF7A59"/>
+</svg>
