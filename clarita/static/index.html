@@ -197,8 +197,6 @@
   .emergencia { margin-top:22px; padding:16px; border-radius:18px; border:1px dashed color-mix(in srgb, var(--bad) 55%, transparent); background:color-mix(in srgb, var(--bad) 6%, transparent); }
   .cod-em { margin:10px 0; padding:14px; border-radius:14px; border:1px solid var(--line); background:var(--card); font:700 19px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.05em; word-break:break-all; user-select:all; -webkit-user-select:all; text-align:center; }
   .em-sep { margin:18px 0 10px; border:0; border-top:1px dashed color-mix(in srgb, var(--bad) 40%, transparent); }
-  .panic { width:100%; margin-top:4px; background:var(--bad); color:#fff; border-color:var(--bad); font-weight:800; letter-spacing:.01em; box-shadow:0 10px 20px -12px var(--bad); }
-  @media (hover:hover) { .panic:hover { border-color:var(--bad); box-shadow:0 14px 26px -12px var(--bad); } }
   .banner { background:linear-gradient(135deg, var(--bad), color-mix(in srgb, var(--bad) 70%, #000)); color:#fff; padding:14px 16px; border-radius:16px; margin-bottom:14px; font-weight:600; box-shadow:var(--sombra); }
 
   /* --- ingreso --- */
@@ -377,11 +375,8 @@
 
     <div class="emergencia">
       <strong>Zona de emergencia</strong>
-      <p class="mut">Si perdiste el teléfono o creés que alguien entró: corta la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde esta página.</p>
-      <button class="panic" id="panico" type="button">🛑 PÁNICO: bloquear todo</button>
-      <hr class="em-sep">
-      <strong>¿Y si no tenés el teléfono?</strong>
-      <p class="mut">Generá un código de emergencia y guardalo <strong>fuera del teléfono</strong> (en un gestor de contraseñas o impreso). Con ese código, desde cualquier aparato, entrás a la página de emergencia y ejecutás el mismo pánico. Solo sirve para cortar: no emite ni deja entrar.</p>
+      <p class="mut">Si perdiste el teléfono o creés que alguien entró, cortá todo con un código de emergencia: bloquea la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde la página.</p>
+      <p class="mut">Generá el código y guardalo <strong>fuera del teléfono</strong> (en un gestor de contraseñas o impreso). Solo sirve para cortar: no emite ni deja entrar.</p>
       <p class="mut" id="em-estado"></p>
       <div id="em-codigo" class="hide">
         <div class="cod-em" id="em-codigo-txt"></div>
@@ -390,6 +385,7 @@
         <p class="mut" id="em-url"></p>
       </div>
       <p><button type="button" id="em-generar">Generar código de emergencia</button></p>
+      <p class="mut">Para usarlo, abrí <a href="/emergencia">la página de emergencia</a> desde cualquier aparato y pegalo.</p>
       <details class="plegable">
         <summary>Otras formas de cortar sin Clarita</summary>
         <div>
@@ -499,19 +495,6 @@ $('em-copiar').onclick = async () => {
 $('em-cerrar').onclick = () => {
   if (!confirm('¿Ya lo guardaste? Después no se puede volver a ver.')) return;
   $('em-codigo-txt').textContent = ''; $('em-codigo').classList.add('hide'); $('em-generar').classList.remove('hide'); $('em-copiar').textContent = 'Copiar código'; cargarEmergencia();
-};
-
-$('panico').onclick = async () => {
-  if (!confirm('¿Bloquear TODO ahora?\n\nSe corta la facturación y se apaga la clave. Para volver a usarla vas a tener que desbloquearla a mano.')) return;
-  try {
-    const d = await api('/api/panico', {});
-    marcarBloqueada('pánico activado');
-    window.scrollTo({ top:0, behavior:'smooth' });   // el resultado se muestra arriba de todo
-    mostrar([el('div', { class:'big err' }, 'Bloqueado'),
-      ...d.pasos.map(p => el('div', { class: p.ok ? 'good' : 'err' }, (p.ok ? '✔ ' : '✘ ') + p.paso + (p.ok ? '' : ' — ' + p.detalle))),
-      el('p', {}, el('strong', {}, 'Ahora falta lo que solo podés hacer vos en ARCA:')),
-      el('ol', {}, ...d.arca.map(x => el('li', {}, x)))]);
-  } catch (e) { mostrar([el('div', { class:'err' }, 'No pude completar el pánico: ' + e.message)]); }
 };
 
 $('f').onsubmit = async (ev) => {
@@ -1011,7 +994,6 @@ function ocultarApp() {
   document.querySelector('.tabs').classList.add('hide');
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
-  $('panico').classList.add('hide');   // sin sesión no hay nada que bloquear desde acá
   $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren(); $('inicio').classList.add('hide');
 }
 function pantallaSinConexion(e) {

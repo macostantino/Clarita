@@ -1521,12 +1521,12 @@ def test_ficha_no_lista_la_tabla_de_categorias_y_muestra_la_info_de_la_elegida()
     assert html.index('id="fi-cat"') < html.index('id="fi-lim"') < html.index('id="fi-iibb"')   # pegada al desplegable
 
 
-def test_boton_de_panico_esta_dentro_de_mi_ficha():
+def test_no_hay_boton_de_panico_y_el_corte_de_emergencia_va_con_codigo():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="panico"' not in html and "PÁNICO: bloquear todo" not in html and "/api/panico" not in html
     ficha = html[html.index('<section id="t-ficha"'):]
     ficha = ficha[: ficha.index("</section>")]
-    assert 'id="panico"' in ficha and html.count('id="panico"') == 1           # único, y adentro de la pestaña Mi ficha
-    assert "Zona de emergencia" in ficha
+    assert "Zona de emergencia" in ficha and 'id="em-generar"' in ficha and 'href="/emergencia"' in ficha
 
 
 def test_el_javascript_de_la_pagina_no_tiene_errores_de_sintaxis(tmp_path):
