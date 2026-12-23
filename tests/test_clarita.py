@@ -1983,3 +1983,8 @@ def test_el_qr_de_la_factura_se_lee_y_dice_lo_que_pide_arca(tmp_path):
 def test_la_ficha_aclara_que_el_nombre_sale_en_la_factura():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     assert "Nombre y apellido (razón social)" in html and "no un nombre de fantasía" in html
+
+
+def test_las_cajas_de_dos_columnas_se_alinean_aunque_una_etiqueta_ocupe_dos_renglones():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert ".grid > div { display:flex; flex-direction:column; justify-content:flex-end; }" in html
