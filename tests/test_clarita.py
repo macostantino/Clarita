@@ -1978,3 +1978,8 @@ def test_el_qr_de_la_factura_se_lee_y_dice_lo_que_pide_arca(tmp_path):
     datos = json.loads(base64.b64decode(parse_qs(urlparse(texto).query)["p"][0]))
     assert datos == {"ver": 1, "fecha": "2026-12-22", "cuit": 20217031924, "ptoVta": 3, "tipoCmp": 11, "nroCmp": 12, "importe": 350000.0,
                      "moneda": "PES", "ctz": 1, "tipoDocRec": 80, "nroDocRec": 30711111118, "tipoCodAut": "E", "codAut": 70123456789012}
+
+
+def test_la_ficha_aclara_que_el_nombre_sale_en_la_factura():
+    html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Nombre y apellido (razón social)" in html and "no un nombre de fantasía" in html
