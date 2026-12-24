@@ -46,6 +46,7 @@ class DatosPDF:
     vto_pago: date | None = None
     homologacion: bool = False
     copia: bool = False   # una reimpresión armada de nuevo (no el archivo original) dice DUPLICADO
+    renglones: list[dict] | None = None   # si no hay, un solo renglón con la descripción y el importe
 
 
 def url_qr(d: DatosPDF) -> str:
@@ -260,23 +261,29 @@ def generar(d: DatosPDF, destino: Path) -> Path:
         else:
             c.drawCentredString((cols[i] + cols[i + 1]) / 2, y - 4.6 * mm, texto)
     y -= 11.5 * mm
-    c.setFont("Helvetica", 8)
-    c.drawString(cols[0] + 1.5 * mm, y, "1")
-    c.drawRightString(cols[3] - 1.5 * mm, y, "1,00")
-    c.drawCentredString((cols[3] + cols[4]) / 2, y, "otras")
-    c.drawCentredString((cols[3] + cols[4]) / 2, y - 3.5 * mm, "unidades")
-    c.drawRightString(cols[5] - 1.5 * mm, y, num(d.importe))
-    c.drawRightString(cols[6] - 1.5 * mm, y, num(0))
-    c.drawRightString(cols[7] - 1.5 * mm, y, num(0))
-    c.drawRightString(cols[8] - 1.5 * mm, y, num(d.importe))
     base = 62 * mm
-    # El detalle va entero, en los renglones que haga falta (hasta donde empiezan los totales).
-    renglones = simpleSplit(d.descripcion or CONCEPTOS.get(d.concepto, ""), "Helvetica", 8, cols[2] - cols[1] - 3 * mm)
-    maximo = int((y - (base + 25 * mm)) / (3.5 * mm)) + 1
-    if len(renglones) > maximo:
-        renglones = renglones[:maximo - 1] + [renglones[maximo - 1] + "…"]
-    for i, renglon in enumerate(renglones):
-        c.drawString(cols[1] + 1.5 * mm, y - i * 3.5 * mm, _entra(c, renglon, "Helvetica", 8, cols[2] - cols[1] - 2 * mm))
+    lista = d.renglones or [{"descripcion": d.descripcion or CONCEPTOS.get(d.concepto, ""), "cantidad": "1", "precio": str(d.importe)}]
+    # El detalle va entero; con varios renglones se reparten el lugar que hay hasta donde empiezan los totales.
+    alto, paso = y - (base + 25 * mm), 3.5 * mm
+    maximo = int(alto / paso) + 1 if len(lista) == 1 else max(2, int((alto / len(lista) - 1.5 * mm) / paso))
+    c.setFont("Helvetica", 8)
+    for n, item in enumerate(lista, 1):
+        cantidad, precio = Decimal(item["cantidad"]), Decimal(item["precio"])
+        monto = (cantidad * precio).quantize(Decimal("0.01"))
+        c.drawString(cols[0] + 1.5 * mm, y, str(n))
+        c.drawRightString(cols[3] - 1.5 * mm, y, num(cantidad))
+        c.drawCentredString((cols[3] + cols[4]) / 2, y, "otras")
+        c.drawCentredString((cols[3] + cols[4]) / 2, y - paso, "unidades")
+        c.drawRightString(cols[5] - 1.5 * mm, y, num(precio))
+        c.drawRightString(cols[6] - 1.5 * mm, y, num(0))
+        c.drawRightString(cols[7] - 1.5 * mm, y, num(0))
+        c.drawRightString(cols[8] - 1.5 * mm, y, num(monto))
+        lineas = simpleSplit(item["descripcion"], "Helvetica", 8, cols[2] - cols[1] - 3 * mm)
+        if len(lineas) > maximo:
+            lineas = lineas[:maximo - 1] + [lineas[maximo - 1] + "…"]
+        for i, linea in enumerate(lineas):
+            c.drawString(cols[1] + 1.5 * mm, y - i * paso, _entra(c, linea, "Helvetica", 8, cols[2] - cols[1] - 2 * mm))
+        y -= max(2, len(lineas)) * paso + 1.5 * mm
 
     # Totales
     c.rect(m, base, ancho - 2 * m, 22 * mm)

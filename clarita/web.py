@@ -26,6 +26,7 @@ from clarita.ficha import FichaError
 from clarita import agenda, avisos, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.facturador import parsear_monto
 from clarita.interprete import interpretar
+from clarita import renglones as detalle_renglones
 from clarita.pedidos import PedidoError
 from clarita import pdf as pdf_factura
 from clarita.tablas import CONDICION_POR_CODIGO, TIPOS_DOC_NOMBRE
@@ -487,7 +488,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                                "se usa el predeterminado de tu ficha.",
         }.get(origen, "")
 
-    def _vista_previa(cliente, monto, detalle, pv, desde, hasta):
+    def _vista_previa(cliente, monto, detalle, pv, desde, hasta, renglones=None):
         """Todo lo que va a salir impreso en la factura, para revisarlo antes de mandarla a ARCA.
 
         Son los mismos datos que usa Facturador.facturar; lo único que falta es lo que da ARCA al autorizar (número y CAE).
@@ -512,14 +513,17 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                 "domicilio": cliente.domicilio or "",
             },
             "condicion_venta": "Contado",
-            "descripcion": detalle or cfg.descripcion,   # el PDF la imprime entera
+            "renglones": [
+                {**r, "subtotal": str(detalle_renglones.subtotal(r))}
+                for r in renglones or [{"descripcion": detalle or cfg.descripcion, "cantidad": "1.00", "precio": str(parsear_monto(monto))}]
+            ],
             "total": str(parsear_monto(monto)),
             "homologacion": not cfg.produccion,
         }
 
-    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None, desde=None, hasta=None):
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None, desde=None, hasta=None, renglones=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, desde, hasta, punto_venta=pv)
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, desde, hasta, punto_venta=pv, renglones=renglones)
         if agenda_id:
             db.actualizar_pedido(pid, agenda_id=agenda_id)
         alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
@@ -536,9 +540,25 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "detalle": detalle,
             "desde": desde.isoformat() if desde else None,
             "hasta": hasta.isoformat() if hasta else None,
-            "vista": _vista_previa(cliente, monto, detalle, pv, desde, hasta),
+            "vista": _vista_previa(cliente, monto, detalle, pv, desde, hasta, renglones),
             "confirmacion": cfg.seguridad.confirmacion,
         }
+
+    @app.post("/api/pedido/editar")
+    @api
+    def pedido_editar():
+        """Cambia el detalle de la vista previa. Es un pedido nuevo (si va por mail, con código nuevo) y el anterior se cancela."""
+        d = request.json or {}
+        viejo = db.pedido(int(d.get("pedido", 0)))
+        if viejo["estado"] != "pendiente":
+            raise ValueError("Ese pedido ya no se puede editar: hacé uno nuevo.")
+        lista = detalle_renglones.validar(d.get("renglones"))
+        cliente = db.cliente(viejo["cliente_id"])
+        fechas = {k: date.fromisoformat(str(viejo[k])) for k in ("desde", "hasta") if viejo[k]}
+        r = armar_pedido(cliente, detalle_renglones.total(lista), detalle_renglones.descripcion(lista), viejo["punto_venta"],
+                         agenda_id=viejo["agenda_id"], origen=str(d.get("origen") or ""), renglones=lista, **fechas)
+        pedidos.cancelar(db, viejo["id"])   # recién ahora: si el nuevo falla (un tope, el mail), el anterior sigue en pie
+        return r
 
     def _agenda_json():
         hoy = reloj.hoy()

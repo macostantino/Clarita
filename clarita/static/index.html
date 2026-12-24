@@ -110,6 +110,12 @@
   .previa-total { display:flex; justify-content:space-between; align-items:center; border-top:2px solid var(--line2); padding-top:10px; font-weight:800; }
   .previa-total b { font-size:22px; }
   .acciones-previa { flex-wrap:wrap; }
+  .renglon + .renglon, .renglon-ed + .renglon-ed { border-top:1px dashed var(--line2); margin-top:8px; padding-top:8px; }
+  .renglon-ed input { width:100%; min-width:0; }
+  .renglon-ed label { margin-top:8px; }
+  .renglon-ed .quitar, .editar-detalle { margin-top:8px; }
+  .bloque > button { margin-top:10px; }
+  .previa:has(.renglon-ed) > .previa-total { display:none; }   /* editando vale el «Nuevo total», no el viejo */
   .res-det { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
   .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -640,7 +646,10 @@ function pedirConfirmacion(d) {
     el('div', { class:'pv-rotulo' }, 'Se factura por'),
     el('div', { class:'pv-valor' }, `Punto de venta ${d.punto_venta}`, d.servicio ? el('span', { class:'pv-nombre' }, d.servicio) : ''),
     d.porque_servicio ? el('div', { class:'pv-porque' }, d.porque_servicio) : '');
-  const hoja = vistaPrevia(d);
+  const detalle = editorDetalle(d, (editando) => {   // mientras hay cambios sin guardar no se puede emitir
+    ok.disabled = editando; msg.className = 'mut'; msg.textContent = editando ? 'Guardá o descartá los cambios del detalle para poder emitir.' : '';
+  });
+  const hoja = vistaPrevia(d, detalle);
   const via = d.interprete === 'ia' ? el('div', { class:'mut' }, 'Interpretado con IA. Revisá cliente e importe antes de confirmar.') : '';
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
@@ -669,7 +678,7 @@ function pedirConfirmacion(d) {
   rotulo.scrollIntoView({ behavior:'smooth', block:'start' });   // la vista previa se lee de arriba hacia abajo
 }
 
-function vistaPrevia(d) {
+function vistaPrevia(d, detalleNodo) {
   const v = d.vista, e = v.emisor, c = v.cliente;
   const dato = (etiqueta, valor) => el('div', { class:'dato' }, el('span', {}, etiqueta), el('b', {}, valor || '—'));
   const bloque = (titulo, ...filas) => el('div', { class:'bloque' }, el('div', { class:'bloque-t' }, titulo), ...filas);
@@ -683,8 +692,58 @@ function vistaPrevia(d) {
       dato('Ingresos Brutos', e.iibb), dato('Inicio de actividades', e.inicio)),
     bloque('Cliente', dato('Apellido y nombre / Razón social', c.nombre), dato(c.doc_tipo, c.doc), dato('Condición frente al IVA', c.condicion),
       dato('Domicilio', c.domicilio), dato('Condición de venta', v.condicion_venta)),
-    bloque('Detalle', dato('Producto / Servicio', v.descripcion), dato('Cantidad', '1,00'), dato('Precio unitario', money(v.total)), dato('Subtotal', money(v.total))),
+    detalleNodo,
     el('div', { class:'previa-total' }, el('span', {}, 'Importe total'), el('b', { class:'num' }, money(v.total))));
+}
+
+// El detalle de la vista previa: se ve como en la factura y se puede editar, sumando renglones con cantidad y precio.
+function editorDetalle(d, alEditar) {
+  const caja = el('div', { class:'bloque' });
+  const coma = (n) => String(n).replace(/\.00$/, '').replace('.', ',');
+  const numero = (t) => { t = t.replace(/[$\s]/g, ''); if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); return Number(t) || 0; };
+  const dato = (etiqueta, valor) => el('div', { class:'dato' }, el('span', {}, etiqueta), el('b', {}, valor));
+  function ver() {
+    caja.replaceChildren(el('div', { class:'bloque-t' }, 'Detalle'),
+      ...d.vista.renglones.map((r, i) => el('div', { class:'renglon' },
+        dato('Producto / Servicio', r.descripcion), dato('Cantidad', new Intl.NumberFormat('es-AR', { minimumFractionDigits:2 }).format(r.cantidad)),
+        dato('Precio unitario', money(r.precio)), dato('Subtotal', money(r.subtotal)))),
+      el('button', { type:'button', class:'editar-detalle', onclick:editar }, '✎ Editar detalle o agregar otro'));
+  }
+  function editar() {
+    const lista = el('div'), total = el('b', { class:'num' }), error = el('div', { class:'err' });
+    const sumar = () => { total.textContent = money([...lista.children].reduce((s, f) => s + Math.round(numero(f.cant.value) * numero(f.precio.value) * 100) / 100, 0)); };
+    const fila = (r) => {
+      const desc = el('input', { 'aria-label':'Producto o servicio', placeholder:'Producto o servicio', maxlength:'500' });
+      const cant = el('input', { inputmode:'decimal', 'aria-label':'Cantidad' }), precio = el('input', { inputmode:'decimal', 'aria-label':'Precio unitario', placeholder:'Precio unitario' });
+      desc.value = r.descripcion; cant.value = coma(r.cantidad); precio.value = r.precio ? coma(r.precio) : '';
+      cant.oninput = precio.oninput = sumar;
+      const quitar = el('button', { type:'button', class:'quitar' }, 'Quitar');
+      const f = el('div', { class:'renglon-ed' }, el('label', {}, 'Producto / Servicio'), desc,
+        el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Cantidad'), cant), el('div', {}, el('label', {}, 'Precio unitario'), precio)), quitar);
+      Object.assign(f, { desc, cant, precio });
+      quitar.onclick = () => { f.remove(); revisar(); sumar(); };
+      lista.append(f);
+      return f;
+    };
+    const otro = el('button', { type:'button', onclick:() => { fila({ descripcion:'', cantidad:'1', precio:'' }).desc.focus(); revisar(); } }, '+ Agregar otro detalle');
+    const revisar = () => { for (const f of lista.children) f.lastChild.classList.toggle('hide', lista.children.length < 2); otro.disabled = lista.children.length >= 10; };
+    const guardar = el('button', { type:'button', class:'main' }, 'Guardar detalle');
+    guardar.onclick = async () => {
+      guardar.disabled = true; error.textContent = '';
+      try {
+        const nuevo = await api('/api/pedido/editar', { pedido:d.pedido, origen:d.origen_servicio,
+          renglones:[...lista.children].map(f => ({ descripcion:f.desc.value, cantidad:f.cant.value, precio:f.precio.value })) });
+        pedirConfirmacion(nuevo);
+      } catch (e) { error.textContent = e.message; guardar.disabled = false; }
+    };
+    d.vista.renglones.forEach(fila); revisar(); sumar();
+    caja.replaceChildren(el('div', { class:'bloque-t' }, 'Editar detalle'), lista, otro,
+      el('div', { class:'previa-total' }, el('span', {}, 'Nuevo total'), total), error,
+      el('div', { class:'row acciones-previa', style:'margin-top:10px' }, guardar, el('button', { type:'button', onclick:() => { ver(); alEditar(false); } }, 'Descartar cambios')));
+    alEditar(true);
+  }
+  ver();
+  return caja;
 }
 
 function resumenNodos(d) {
