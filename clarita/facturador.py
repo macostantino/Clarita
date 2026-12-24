@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -94,9 +94,11 @@ class Facturador:
         fecha = fecha or reloj.hoy()
         concepto = cfg.concepto
         if concepto in (2, 3):
-            desde = desde or fecha.replace(day=1)
+            # Venta de contado: ARCA exige estas tres fechas en servicios, pero sin período ni plazo: todas son la de la
+            # factura (hoy). El PDF no las muestra; el mes o lo que haga falta va en la descripción.
+            desde = desde or fecha
             hasta = hasta or fecha
-            vto = max(fecha, hasta) + timedelta(days=cfg.dias_vto_pago)
+            vto = max(fecha, hasta)
         else:
             desde = hasta = vto = None
         pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta, cliente_pv=cliente.punto_venta)

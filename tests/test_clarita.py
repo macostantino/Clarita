@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
 import subprocess
 import types
 from datetime import date, datetime, timedelta, timezone
@@ -2660,3 +2661,43 @@ def test_pagina_tiene_voz_y_charla_con_la_ia():
                   "$('f').requestSubmit()", "historial: CHARLA", "d.tipo === 'pregunta'", "Clarita pregunta", "Interpretado con IA", "avisoIA", "not-allowed"):
         assert pieza in html, pieza
     assert "if (Reconocimiento) { $('mic').classList.remove('hide')" in html     # sin soporte del navegador el botón ni aparece
+
+
+# --- facturas de contado, sin período ni vencimiento ---
+def test_factura_de_contado_manda_a_arca_la_fecha_de_hoy_en_las_tres_fechas(entorno):
+    cfg = cargar(entorno / "config.ini")
+    sesion = SesionFalsa()
+    wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
+    f = Facturador(cfg, wsfe=WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion))
+    f.db.agregar_cliente("José Pérez", 96, 30123456, 5)
+    assert cfg.concepto == 2                                          # servicios: ARCA exige las tres fechas
+    f.facturar("jose", "150.000", descripcion="Honorarios de diciembre", fecha=date(2026, 12, 24))
+    xml = next(c for a, c in sesion.pedidos if "FECAESolicitar" in a)
+    assert "<ar:CbteFch>20261224</ar:CbteFch>" in xml
+    for campo in ("FchServDesde", "FchServHasta", "FchVtoPago"):
+        assert f"<ar:{campo}>20261224</ar:{campo}>" in xml, campo     # sin período ni plazo: todo es la fecha de la factura
+    assert not hasattr(cfg, "dias_vto_pago")
+
+
+def test_el_pdf_de_contado_no_muestra_periodo_ni_vencimiento_de_pago(tmp_path):
+    import subprocess
+
+    if not shutil.which("pdftotext"):
+        pytest.skip("falta pdftotext")
+    base = dict(emisor_cuit=20217031924, emisor_nombre="Marco Costantino", emisor_domicilio="Entre Ríos 118", emisor_condicion="Responsable Monotributo",
+                emisor_iibb="Exento", emisor_inicio="01/08/2023", punto_venta=3, numero=12, fecha=date(2026, 12, 24), concepto=2,
+                cliente_nombre="Inmobiliaria del Sur S.R.L.", cliente_doc_tipo=80, cliente_doc_nro=30711111118, cliente_condicion=1,
+                cliente_domicilio="Av. Roca 100", descripcion="Alquiler diciembre 2026", importe=Decimal("350000"), cae="70123456789012",
+                cae_vto=date(2027, 1, 3))
+    hoy = date(2026, 12, 24)
+
+    def texto(**kw):
+        ruta = pdf.generar(pdf.DatosPDF(**base, **kw), tmp_path / "f.pdf")
+        return subprocess.run(["pdftotext", "-layout", str(ruta), "-"], capture_output=True, text=True, check=True).stdout
+
+    t = texto(servicio_desde=hoy, servicio_hasta=hoy, vto_pago=hoy)
+    assert "Período" not in t and "Vto. para el pago" not in t
+    assert "Condición de venta: Contado" in t and "Fecha de Emisión: 24/12/2026" in t and "Alquiler diciembre 2026" in t
+    assert "Período" not in texto()                                   # un duplicado rearmado desde ARCA sin fechas tampoco lo muestra
+    viejo = texto(servicio_desde=date(2026, 12, 1), servicio_hasta=date(2026, 12, 31), vto_pago=date(2027, 1, 10))
+    assert "Período Facturado Desde: 01/12/2026" in viejo and "Fecha de Vto. para el pago: 10/01/2027" in viejo   # las facturas viejas no cambian
