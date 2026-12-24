@@ -453,6 +453,9 @@ def test_web_factura_completa(web):
     d = r.get_json()
     assert r.status_code == 200 and d["tipo"] == "facturar" and d["importe"] == "50000.00"
     assert f.db.facturas() == []  # decir solo pide; todavía no emitió
+    v = d["vista"]  # la vista previa trae todo lo que va a salir impreso
+    assert v["cliente"]["nombre"] == "José Pérez" and v["total"] == "50000.00" and v["fecha"] == reloj.hoy().isoformat()
+    assert v["descripcion"] == "Servicios de diciembre" and v["emisor"]["cuit"] and v["cliente"]["condicion"]
     ok = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
     assert ok["numero"] == "00003-00000042" and ok["cae"] == "76123456789012"
     pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765")
@@ -460,6 +463,9 @@ def test_web_factura_completa(web):
     assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400  # no se emite dos veces
     lista = c.get("/api/facturas", base_url="http://127.0.0.1:8765").get_json()
     assert lista[0]["cliente"] == "José Pérez" and lista[0]["importe"] == "50000.0"
+    hoy = reloj.hoy().isoformat()
+    res = post("/api/resumen", {"desde": hoy, "hasta": hoy}).get_json()["facturas"]  # el resumen lista cada factura
+    assert [(x["id"], x["cliente"], x["detalle"]) for x in res] == [(ok["factura_id"], "José Pérez", "Servicios de diciembre")]
     assert c.get("/factura/999.pdf", base_url="http://127.0.0.1:8765").status_code == 404
 
 

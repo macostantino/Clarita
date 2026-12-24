@@ -24,8 +24,11 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
 from clarita import agenda, avisos, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita.facturador import parsear_monto
 from clarita.interprete import interpretar
 from clarita.pedidos import PedidoError
+from clarita import pdf as pdf_factura
+from clarita.tablas import CONDICION_POR_CODIGO, TIPOS_DOC_NOMBRE
 
 HTML = Path(__file__).with_name("static") / "index.html"
 HTML_EMERGENCIA = Path(__file__).with_name("static") / "emergencia.html"
@@ -137,6 +140,14 @@ def _resumen_json(db, cfg, desde: date, hasta: date, cliente_texto: str | None, 
         "cantidad": r["cantidad"],
         "total": str(r["total"]),
         "por_cliente": [{**f, "total": str(f["total"])} for f in r["por_cliente"]],
+        "facturas": [
+            {
+                "id": f["id"], "fecha": str(f["fecha"]), "numero": f"{f['punto_venta']:05d}-{f['numero']:08d}",
+                "cliente": f["cliente"], "importe": str(f["importe"]), "detalle": f["descripcion"] or "",
+                "origen": f["origen"], "tipo": f["tipo_cbte"],
+            }
+            for f in db.facturas_entre(desde.isoformat(), hasta.isoformat(), cfg.ambiente, cliente_ids=ids)
+        ],
     }
 
 
@@ -463,6 +474,36 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                                "se usa el predeterminado de tu ficha.",
         }.get(origen, "")
 
+    def _vista_previa(cliente, monto, detalle, pv):
+        """Todo lo que va a salir impreso en la factura, para revisarlo antes de mandarla a ARCA.
+
+        Son los mismos datos que usa Facturador.facturar; lo único que falta es lo que da ARCA al autorizar (número y CAE).
+        """
+        emisor = ficha.emisor_actual(cfg, db)
+        consumidor = cliente.doc_tipo == 99
+        doc = "-" if consumidor else (
+            pdf_factura.cuit_fmt(cliente.doc_nro) if cliente.doc_tipo in (80, 86) else str(cliente.doc_nro))
+        descripcion = detalle or cfg.descripcion
+        return {
+            "emisor": {
+                "nombre": emisor.razon_social, "cuit": pdf_factura.cuit_fmt(emisor.cuit), "domicilio": emisor.domicilio,
+                "condicion": emisor.condicion_iva, "iibb": emisor.ingresos_brutos, "inicio": emisor.inicio_actividades,
+            },
+            "fecha": reloj.hoy().isoformat(),
+            "cliente": {
+                "nombre": cliente.nombre,
+                "doc_tipo": "Doc." if consumidor else TIPOS_DOC_NOMBRE.get(cliente.doc_tipo, str(cliente.doc_tipo)),
+                "doc": doc,
+                "condicion": CONDICION_POR_CODIGO.get(cliente.condicion_iva, ""),
+                "domicilio": cliente.domicilio or "",
+            },
+            "condicion_venta": "Contado",
+            "descripcion": descripcion[:70],          # el PDF imprime hasta 70 caracteres
+            "descripcion_cortada": len(descripcion) > 70,
+            "total": str(parsear_monto(monto)),
+            "homologacion": not cfg.produccion,
+        }
+
     def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
         pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
@@ -480,6 +521,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "cliente": cliente.nombre,
             "importe": str(monto),
             "detalle": detalle,
+            "vista": _vista_previa(cliente, monto, detalle, pv),
             "confirmacion": cfg.seguridad.confirmacion,
         }
 

@@ -98,6 +98,19 @@
   .pv-valor { font-size:20px; font-weight:800; margin-top:2px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .pv-nombre { font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:3px 9px; border-radius:99px; background:var(--acc); color:var(--card); }
   .pv-porque { margin-top:4px; font-size:13px; color:var(--mut); }
+  .previa-rotulo { font-size:12px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--warn); margin-bottom:4px; scroll-margin-top:96px; }
+  .previa { margin:12px 0; padding:14px; border:1px solid var(--line2); border-radius:14px; }
+  .previa-cab { display:flex; align-items:center; gap:12px; margin-bottom:6px; }
+  .previa-cab .letra { display:grid; place-items:center; width:44px; height:44px; border:2px solid currentColor; border-radius:8px; font-size:26px; font-weight:800; }
+  .bloque { border-top:1px solid var(--line2); padding:10px 0; }
+  .bloque-t { font-size:12px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--acc); margin-bottom:4px; }
+  .dato { display:flex; justify-content:space-between; gap:14px; padding:3px 0; font-size:14px; }
+  .dato span { color:var(--mut); }
+  .dato b { font-weight:600; text-align:right; min-width:0; overflow-wrap:anywhere; }
+  .previa-total { display:flex; justify-content:space-between; align-items:center; border-top:2px solid var(--line2); padding-top:10px; font-weight:800; }
+  .previa-total b { font-size:22px; }
+  .acciones-previa { flex-wrap:wrap; }
+  .res-det { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .item.item-ag { flex-direction:column; align-items:stretch; gap:8px; }
   .ag-cab { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .ag-cab b { font-size:16px; }
@@ -481,6 +494,11 @@ function mostrar(nodos) {
   const r = $('res'); r.replaceChildren(...nodos); r.classList.remove('hide');
 }
 
+function haceUnMes(iso) {
+  const [a, m, d] = iso.split('-').map(Number);
+  const ultimo = new Date(Date.UTC(a, m - 1, 0)).getUTCDate();   // el 31/03 cae en el último día de febrero
+  return new Date(Date.UTC(a, m - 2, Math.min(d, ultimo))).toISOString().slice(0, 10);
+}
 let META = {};
 async function iniciar() {
   META = await api('/api/meta');
@@ -488,7 +506,7 @@ async function iniciar() {
   b.className = 'badge ' + (META.ambiente === 'produccion' ? 'prod' : 'homo');
   $('c-iva').replaceChildren(...META.condiciones.map(c => el('option', { value:c.clave }, c.nombre)));
   $('c-iva').value = 'consumidor_final';
-  const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = hoy.slice(0, 8) + '01';
+  const hoy = META.hoy; $('r-hasta').value = hoy; $('r-desde').value = haceUnMes(hoy);   // el resumen arranca con el último mes
   for (const ej of ['facturale 50.000 a ', 'cuánto facturé este mes', 'cuánto facturé el mes pasado'])
     $('chips').append(el('button', { class:'chip', type:'button', onclick:() => { $('frase').value = ej; $('frase').focus(); } }, ej.trim() + (ej.endsWith(' ') ? '…' : '')));
   llenarServicios();
@@ -613,11 +631,11 @@ function pedirConfirmacion(d) {
     el('div', { class:'pv-rotulo' }, 'Se factura por'),
     el('div', { class:'pv-valor' }, `Punto de venta ${d.punto_venta}`, d.servicio ? el('span', { class:'pv-nombre' }, d.servicio) : ''),
     d.porque_servicio ? el('div', { class:'pv-porque' }, d.porque_servicio) : '');
-  const det = d.detalle ? el('div', { class:'mut' }, d.detalle) : '';
+  const hoja = vistaPrevia(d);
   const via = d.interprete === 'ia' ? el('div', { class:'mut' }, 'Interpretado con IA. Revisá cliente e importe antes de confirmar.') : '';
   const msg = el('div', { class:'mut' });
   const codigo = el('input', { inputmode:'numeric', maxlength:'6', placeholder:'Código del mail', style:'max-width:180px' });
-  const ok = el('button', { class:'ok' }, 'Confirmar y emitir');
+  const ok = el('button', { class:'ok' }, 'Confirmar y enviar a ARCA');
   const no = el('button', {}, 'Cancelar');
   const pantalla = d.confirmacion === 'pantalla';
   const alerta = d.aviso ? el('div', { class:'aviso ' + d.aviso.nivel }, '⚠ ' + d.aviso.texto) : '';
@@ -637,15 +655,39 @@ function pedirConfirmacion(d) {
     } catch (e) { msg.className = 'err'; msg.textContent = e.message; ok.disabled = no.disabled = false; }
   };
   no.onclick = async () => { try { await api('/api/cancelar', { pedido:d.pedido }); } catch {} mostrar([el('div', { class:'mut' }, 'Pedido cancelado.')]); };
-  mostrar([avisoIA(d), titulo, pvBox, det, via, alerta, aviso, el('div', { class:'row' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
-  pvBox.scrollIntoView({ behavior:'smooth', block:'center' });   // que el punto de venta quede a la vista, no tapado por el menú
+  const rotulo = el('div', { class:'previa-rotulo' }, 'Vista previa · todavía no se envió a ARCA');
+  mostrar([avisoIA(d), rotulo, titulo, pvBox, hoja, via, alerta, aviso, el('div', { class:'row acciones-previa' }, ...(pantalla ? [] : [codigo]), ok, no), msg]);
+  rotulo.scrollIntoView({ behavior:'smooth', block:'start' });   // la vista previa se lee de arriba hacia abajo
+}
+
+function vistaPrevia(d) {
+  const v = d.vista, e = v.emisor, c = v.cliente;
+  const dato = (etiqueta, valor) => el('div', { class:'dato' }, el('span', {}, etiqueta), el('b', {}, valor || '—'));
+  const bloque = (titulo, ...filas) => el('div', { class:'bloque' }, el('div', { class:'bloque-t' }, titulo), ...filas);
+  return el('div', { class:'previa' },
+    el('div', { class:'previa-cab' }, el('span', { class:'letra' }, 'C'), el('div', {}, el('b', {}, 'FACTURA'), el('div', { class:'mut' }, 'COD. 011'))),
+    v.homologacion ? el('div', { class:'aviso amarillo' }, 'Homologación: es de prueba, sin validez fiscal.') : '',
+    bloque('Comprobante', dato('Punto de venta', String(d.punto_venta).padStart(5, '0')), dato('Número', 'lo asigna ARCA al emitir'), dato('Fecha de emisión', fecha(v.fecha))),
+    bloque('Emisor', dato('Razón social', e.nombre), dato('CUIT', e.cuit), dato('Domicilio comercial', e.domicilio), dato('Condición frente al IVA', e.condicion),
+      dato('Ingresos Brutos', e.iibb), dato('Inicio de actividades', e.inicio)),
+    bloque('Cliente', dato('Apellido y nombre / Razón social', c.nombre), dato(c.doc_tipo, c.doc), dato('Condición frente al IVA', c.condicion),
+      dato('Domicilio', c.domicilio), dato('Condición de venta', v.condicion_venta)),
+    bloque('Detalle', dato('Producto / Servicio', v.descripcion), dato('Cantidad', '1,00'), dato('Precio unitario', money(v.total)), dato('Subtotal', money(v.total))),
+    v.descripcion_cortada ? el('div', { class:'aviso amarillo' }, '⚠ La descripción es larga: en la factura sale cortada como se ve arriba.') : '',
+    el('div', { class:'previa-total' }, el('span', {}, 'Importe total'), el('b', { class:'num' }, money(v.total))));
 }
 
 function resumenNodos(d) {
   const nodos = [el('div', { class:'mut' }, `Del ${fecha(d.desde)} al ${fecha(d.hasta)}`),
     el('div', { class:'big' }, `${money(d.total)} · ${d.cantidad} factura${d.cantidad === 1 ? '' : 's'}`)];
   if (d.filtro) nodos.push(el('div', { class:'mut' }, d.filtro));
-  for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
+  if (d.facturas.length) nodos.push(el('div', { class:'res-lista' }, ...d.facturas.map(f => el('div', { class:'item' },
+    el('div', { style:'min-width:0' }, el('div', { style:'font-weight:600' }, f.cliente),
+      f.detalle ? el('div', { class:'mut res-det' }, f.detalle) : '',
+      el('div', { class:'mut' }, `${fecha(f.fecha)} · `, el('span', { style:'white-space:nowrap' }, f.numero), ...enlacesFactura(f))),
+    el('div', { class:'num' }, money(f.importe))))));
+  if (d.por_cliente.length > 1) nodos.push(el('div', { class:'bloque-t', style:'margin-top:14px' }, 'Total por cliente'));
+  if (d.por_cliente.length > 1) for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
   if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
   return nodos;
 }
@@ -1097,7 +1139,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   $('inicio').classList.toggle('hide', b.dataset.t !== 'facturas');   // el cuadro de facturar y los avisos son solo de Facturas
   if (b.dataset.t === 'facturas') window.scrollTo({ top:0, behavior:'smooth' }); else $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
-  if (b.dataset.t === 'resumen') cargarClientes();   // la lista del buscador tiene que estar al día
+  if (b.dataset.t === 'resumen') { cargarClientes(); $('r-ver').click(); }   // la lista del buscador al día y las facturas ya a la vista
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
   if (b.dataset.t === 'ficha') { cargarEmergencia(); api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; }); }
