@@ -128,7 +128,7 @@ Abrí `config.ini` y completá tus datos (CUIT, nombre, domicilio, inicio de act
 
 ## 3. Cargar clientes
 
-En la página, pestaña **Clientes → Cargar desde el PDF de una factura**: elegís una o varias facturas tuyas (el PDF original de ARCA, por ejemplo de «Comprobantes en línea») y Clarita completa nombre, documento, condición frente al IVA y domicilio. No guarda nada hasta que lo revisás.
+En la página, pestaña **Clientes → Cargar cliente desde el PDF de una factura propia**: elegís una o varias facturas tuyas (el PDF original de ARCA, por ejemplo de «Comprobantes en línea») y Clarita completa nombre, documento, condición frente al IVA y domicilio. No guarda nada hasta que lo revisás.
 
 Desde la terminal:
 
