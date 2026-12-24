@@ -1874,9 +1874,13 @@ def test_reloj_usa_la_hora_de_argentina_y_no_la_del_servidor():
 def test_cada_menu_muestra_solo_lo_suyo():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     inicio = html[html.index('<div id="inicio">'):html.index('<div class="tabs">')]
-    # el cuadro de facturar, el aviso de la agenda y los avisos viven juntos, en un bloque que solo muestra Facturas
-    for pieza in ('id="f"', 'id="agenda-hoy"', 'id="res"', 'id="avisos-hoy"', 'id="chip-lim"'):
+    # el cuadro de facturar y los avisos viven juntos, en un bloque que solo muestra Facturas
+    for pieza in ('id="f"', 'id="res"', 'id="avisos-hoy"', 'id="chip-lim"'):
         assert pieza in inicio, pieza
+    # la alerta de «te toca facturar» no ocupa la pantalla principal: está en la campanita, que se despliega al tocarla
+    assert 'id="agenda-hoy"' not in inicio
+    panel = html[html.index('<div id="campana-panel" class="hide">'):html.index('<div id="inicio">')]
+    assert 'id="agenda-hoy"' in panel and 'id="t-avisos"' in panel
     assert "$('inicio').classList.toggle('hide', b.dataset.t !== 'facturas')" in html
     # los formularios que casi no se usan arrancan plegados
     for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Nuevo vencimiento'):

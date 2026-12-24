@@ -259,7 +259,7 @@
 <body>
 <main>
   <header><h1><span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 7.3A6.6 6.6 0 1 0 17.2 16.7"/><circle cx="18.4" cy="12" r="1.5" fill="#fff" stroke="none"/></svg></span>Clarita</h1><span id="amb" class="badge"></span>
-    <button id="campana" class="hide" type="button" aria-label="Avisos de Clarita"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0"/></svg><span id="campana-n"></span></button>
+    <button id="campana" class="hide" type="button" aria-label="Avisos de Clarita" aria-expanded="false" aria-controls="campana-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0"/></svg><span id="campana-n"></span></button>
     <button id="salir" class="hide" type="button">Salir</button></header>
 
   <section id="login" class="card hide">
@@ -308,9 +308,12 @@
     <div id="login-msg" class="mut"></div>
   </section>
   <div id="bloqueo" class="banner hide"></div>
+  <div id="campana-panel" class="hide">
+    <div id="agenda-hoy"></div>
+    <section id="t-avisos" class="card"></section>
+  </div>
   <div id="inicio">
   <div id="chip-lim" class="aviso hide" style="cursor:pointer"></div>
-  <div id="agenda-hoy"></div>
   <div class="card composer">
     <form id="f" class="row" autocomplete="off">
       <input id="frase" placeholder="Ej: facturale 50.000 a pedro" autofocus>
@@ -340,7 +343,6 @@
     <button data-t="ficha"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="3.5"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg><span>Mi ficha</span></button>
   </div>
 
-  <section id="t-avisos" class="card hide"></section>
   <section id="t-facturas" class="card"></section>
 
   <section id="t-resumen" class="card hide">
@@ -798,7 +800,7 @@ const pesos = (v) => money(v);
 let EDITANDO = null;
 function cuando(v) { return v.dias < 0 ? `venció hace ${-v.dias} día${v.dias === -1 ? '' : 's'}` : v.dias === 0 ? 'vence hoy' : `vence en ${v.dias} día${v.dias === 1 ? '' : 's'}`; }
 async function prepararAgenda(v) {
-  try { const d = await api('/api/agenda/preparar', { id:v.id }); irA('facturas'); pedirConfirmacion(d); window.scrollTo({ top:0, behavior:'smooth' }); }
+  try { const d = await api('/api/agenda/preparar', { id:v.id }); irA('facturas'); pedirConfirmacion(d); }
   catch (e) { alert(e.message); }
 }
 async function accionAgenda(ruta, cuerpo) { try { await api(ruta, cuerpo); } catch (e) { alert(e.message); } cargarAgenda(); }
@@ -813,6 +815,7 @@ async function cargarAgenda() {
         el('button', { class:'ok', type:'button', onclick:() => prepararAgenda(v) }, 'Preparar factura'),
         el('button', { type:'button', onclick:() => accionAgenda('/api/agenda/posponer', { id:v.id, dias:1 }) }, 'Mañana'),
         el('button', { type:'button', onclick:() => { if (confirm('¿Omitir este vencimiento? No se factura y pasa al siguiente.')) accionAgenda('/api/agenda/omitir', { id:v.id }); } }, 'Omitir')))));
+    VENCIDAS = a.vencidas.length; contarCampana();
     pintarAgenda(a);
   } catch (e) { $('t-agenda').replaceChildren(el('div', { class:'err' }, e.message)); }
 }
@@ -942,49 +945,53 @@ async function cargarLimites() {
 // ---------- avisos: lo que Clarita te dice por su cuenta ----------
 const DESTINOS = { agenda:['agenda', 'Ver agenda'], limites:['limites', 'Ver límites'], ficha:['ficha', 'Ir a Mi ficha'], resumen:['resumen', 'Ver resumen'] };
 function irA(tab) { document.querySelector(`.tabs [data-t=${tab}]`).click(); }
-let AVISOS = [], ULTIMO_N = 0;
+let AVISOS = [], ULTIMO_N = 0, SIN_LEER = 0, VENCIDAS = 0;
 async function cargarAvisos() {
   try {
     const r = await api('/api/avisos');
-    AVISOS = r.avisos; pintarAvisos(r.sin_leer);
+    AVISOS = r.avisos; pintarAvisos();
   } catch { /* si falla, la página sigue andando: los avisos son un extra */ }
 }
-function pintarAvisos(sinLeer) {
-  const n = $('campana-n'); n.textContent = sinLeer ? String(sinLeer) : '';
-  const c = $('campana'); if (sinLeer > ULTIMO_N) { c.classList.remove('suena'); void c.offsetWidth; c.classList.add('suena'); } ULTIMO_N = sinLeer;
-  document.title = (sinLeer ? `(${sinLeer}) ` : '') + 'Clarita';
-  const nuevos = AVISOS.filter(a => !a.leido);
+function contarCampana() {
+  const total = VENCIDAS + SIN_LEER;
+  const n = $('campana-n'); n.textContent = total ? String(total) : '';
+  const c = $('campana'); if (total > ULTIMO_N) { c.classList.remove('suena'); void c.offsetWidth; c.classList.add('suena'); } ULTIMO_N = total;
+  document.title = (total ? `(${total}) ` : '') + 'Clarita';
+}
+function pintarAvisos() {
+  SIN_LEER = AVISOS.filter(a => !a.leido && a.tipo !== 'agenda').length; contarCampana();
+  const nuevos = AVISOS.filter(a => !a.leido && a.tipo !== 'agenda');
   $('avisos-hoy').replaceChildren(...nuevos.slice(0, 2).map(a => el('div', { class:'recado ' + (a.nivel === 'info' ? '' : a.nivel) },
     el('div', { class:'de' }, 'Clarita te avisa'), el('b', {}, a.titulo), el('div', { class:'mut', style:'margin-top:3px' }, a.texto),
     el('div', { class:'row', style:'margin-top:10px' },
       a.accion ? el('button', { class:'main', type:'button', onclick:async () => { await leerAviso(a.id); irA(DESTINOS[a.accion][0]); } }, DESTINOS[a.accion][1]) : '',
       el('button', { type:'button', onclick:() => leerAviso(a.id) }, 'Listo, ya lo vi')))),
     ...(nuevos.length > 2 ? [el('div', { class:'mut', style:'margin:-4px 0 12px 4px' }, el('a', { href:'#', onclick:(e) => { e.preventDefault(); abrirAvisos(); } }, `Ver los ${nuevos.length} avisos`))] : []));
-  if (!$('t-avisos').classList.contains('hide')) pintarBandeja();
+  pintarBandeja();
 }
 async function leerAviso(id) {
-  try { const r = await api('/api/avisos/leer', id === null ? { todos:true } : { id }); AVISOS.forEach(a => { if (id === null || a.id === id) a.leido = true; }); pintarAvisos(r.sin_leer); } catch (e) { alert(e.message); }
+  try { const r = await api('/api/avisos/leer', id === null ? { todos:true } : { id }); AVISOS.forEach(a => { if (id === null || a.id === id) a.leido = true; }); pintarAvisos(); } catch (e) { alert(e.message); }
 }
 function pintarBandeja() {
-  const sin = AVISOS.filter(a => !a.leido).length;
+  const lista = AVISOS.filter(a => a.tipo !== 'agenda');
+  const sin = lista.filter(a => !a.leido).length;
   $('t-avisos').replaceChildren(
     el('div', { class:'row', style:'align-items:center; justify-content:space-between; margin-bottom:6px' }, el('strong', {}, 'Avisos de Clarita'),
       sin ? el('button', { type:'button', onclick:() => leerAviso(null) }, 'Marcar todos como leídos') : ''),
     el('p', { class:'mut' }, 'Lo que Clarita encuentra por su cuenta: vencimientos de la agenda, topes del Monotributo, recategorizaciones y la cuota. Nunca emite nada sola.'),
-    ...(AVISOS.length ? AVISOS.map(a => el('div', { class:'msg' + (a.leido ? ' leido' : '') }, el('span', { class:'punto' }),
+    ...(lista.length ? lista.map(a => el('div', { class:'msg' + (a.leido ? ' leido' : '') }, el('span', { class:'punto' }),
       el('div', { style:'min-width:0; flex:1' }, el('b', {}, a.titulo), el('div', { class:'mut' }, a.texto),
         el('div', { class:'row', style:'margin-top:8px; align-items:center' },
           a.accion ? el('button', { type:'button', onclick:async () => { await leerAviso(a.id); irA(DESTINOS[a.accion][0]); } }, DESTINOS[a.accion][1]) : '',
           !a.leido ? el('button', { type:'button', onclick:() => leerAviso(a.id) }, 'Ya lo vi') : ''),
         el('div', { class:'cuando' }, `${fecha(a.creado.slice(0, 10))}`)))) : [el('div', { class:'mut' }, 'Todavía no hay avisos. Cuando haya algo para contarte, aparece acá y te llega por mail.')]));
 }
+function cerrarCampana() { $('campana-panel').classList.add('hide'); $('campana').setAttribute('aria-expanded', 'false'); }
 function abrirAvisos() {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
-  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== 'avisos');
-  $('inicio').classList.add('hide');
-  pintarBandeja(); $('t-avisos').scrollIntoView({ behavior:'smooth', block:'start' });
+  pintarBandeja(); $('campana-panel').classList.remove('hide'); $('campana').setAttribute('aria-expanded', 'true');
+  window.scrollTo({ top:0, behavior:'smooth' });
 }
-$('campana').onclick = abrirAvisos;
+$('campana').onclick = () => $('campana-panel').classList.contains('hide') ? abrirAvisos() : cerrarCampana();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('campana').classList.contains('hide')) { cargarAvisos(); sincronizarAlEntrar(); } });
 
 // ---------- sincronización con ARCA ----------
@@ -1135,7 +1142,8 @@ $('r-ver').onclick = async () => {
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha', 'avisos']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  for (const t of ['facturas', 'resumen', 'clientes', 'agenda', 'limites', 'ficha']) $('t-' + t).classList.toggle('hide', t !== b.dataset.t);
+  cerrarCampana();
   $('inicio').classList.toggle('hide', b.dataset.t !== 'facturas');   // el cuadro de facturar y los avisos son solo de Facturas
   if (b.dataset.t === 'facturas') window.scrollTo({ top:0, behavior:'smooth' }); else $('t-' + b.dataset.t).scrollIntoView({ behavior:'smooth', block:'start' });
   if (b.dataset.t === 'limites') cargarLimites();
@@ -1177,7 +1185,7 @@ function ocultarApp() {
   document.querySelector('.tabs').classList.add('hide');
   document.querySelector('header').classList.add('hide');   // el logo ya está en la tarjeta de ingreso
   document.querySelectorAll('section[id^="t-"]').forEach(n => n.classList.add('hide'));   // sin sesión no hay pestañas que mostrar
-  $('campana').classList.add('hide'); $('avisos-hoy').replaceChildren(); $('inicio').classList.add('hide');
+  $('campana').classList.add('hide'); cerrarCampana(); $('avisos-hoy').replaceChildren(); $('inicio').classList.add('hide');
 }
 function pantallaSinConexion(e) {
   ocultarApp();
