@@ -1,6 +1,7 @@
 """Une todo: cliente + monto -> CAE -> PDF -> base de datos -> mail."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -78,6 +79,7 @@ class Facturador:
         hasta: date | None = None,
         enviar_mail: bool = True,
         punto_venta: int | None = None,
+        renglones: list[dict] | None = None,
     ) -> Resultado:
         cfg = self.cfg
         emisor = ficha.emisor_actual(cfg, self.db)
@@ -86,6 +88,12 @@ class Facturador:
             raise Bloqueado(f"Clarita está bloqueada ({motivo}). No se emite nada hasta que la desbloquees.")
         cliente = self.db.buscar_cliente(cliente_texto)
         importe = parsear_monto(monto)
+        if renglones:
+            from clarita import renglones as detalle_renglones   # él usa parsear_monto de este módulo
+
+            if detalle_renglones.total(renglones) != importe:
+                raise ValueError("El importe no coincide con la suma de los renglones.")
+            descripcion = detalle_renglones.descripcion(renglones)
         if cliente.doc_tipo == 99 and importe >= TOPE_CONSUMIDOR_FINAL_SIN_IDENTIFICAR:
             raise ValueError(
                 "Para este importe ARCA exige identificar al consumidor final (DNI o CUIT). "
@@ -149,6 +157,7 @@ class Facturador:
                 servicio_hasta=hasta,
                 vto_pago=vto,
                 homologacion=not cfg.produccion,
+                renglones=renglones,
             ),
             cfg.carpeta_pdf / nombre_pdf,
         )
@@ -162,6 +171,7 @@ class Facturador:
             importe=float(importe),
             concepto=concepto,
             descripcion=descripcion,
+            renglones=json.dumps(renglones, ensure_ascii=False) if renglones else None,
             cae=aut.cae,
             cae_vto=aut.cae_vto.isoformat(),
             pdf=str(ruta_pdf),

@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
-from clarita import ficha, pdf
+from clarita import ficha, pdf, renglones
 
 FACTURA_C = 11
 
@@ -50,6 +50,7 @@ def _rearmar(cfg, db, f) -> bytes:
         cliente_doc_nro=cliente.doc_nro if cliente.doc_tipo != 99 else 0,
         cliente_condicion=cliente.condicion_iva, cliente_domicilio=cliente.domicilio,
         descripcion=f["descripcion"] or "", importe=Decimal(str(f["importe"])),
+        renglones=renglones.de_json(f["renglones"]),
         cae=str(f["cae"]), cae_vto=_fecha(f["cae_vto"]), homologacion=f["ambiente"] != "produccion", copia=True,
     )
     with tempfile.TemporaryDirectory() as tmp:

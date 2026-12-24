@@ -392,6 +392,8 @@ class DB:
         if self.pg:
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS punto_venta INTEGER")
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS agenda_id INTEGER")
+            self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS renglones TEXT")
+            self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS renglones TEXT")
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS pdf_datos BYTEA")
             self._ejecutar("ALTER TABLE emisores ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT ''")
             self._ejecutar("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS apodo TEXT")
@@ -405,7 +407,11 @@ class DB:
                 self.con.execute("ALTER TABLE pedidos ADD COLUMN punto_venta INTEGER")
             if "agenda_id" not in cols:
                 self.con.execute("ALTER TABLE pedidos ADD COLUMN agenda_id INTEGER")
+            if "renglones" not in cols:
+                self.con.execute("ALTER TABLE pedidos ADD COLUMN renglones TEXT")
             fcols = [f["name"] for f in self.con.execute("PRAGMA table_info(facturas)")]
+            if "renglones" not in fcols:
+                self.con.execute("ALTER TABLE facturas ADD COLUMN renglones TEXT")
             if "pdf_datos" not in fcols:
                 self.con.execute("ALTER TABLE facturas ADD COLUMN pdf_datos BLOB")
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(emisores)")]

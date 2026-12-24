@@ -14,6 +14,7 @@ import time
 from decimal import Decimal
 
 from clarita import ficha, mailer, reloj
+from clarita import renglones as detalle_renglones
 from clarita.config import Config
 from clarita.db import DB
 from clarita.facturador import Facturador, parsear_monto
@@ -37,7 +38,7 @@ def _hash(pedido_id: int, cliente_id: int, importe, punto_venta, codigo: str) ->
 
 def pedir(
     cfg: Config, db: DB, cliente_texto: str, monto, detalle=None, desde=None, hasta=None, enviar=None,
-    punto_venta: int | None = None, texto: str | None = None,
+    punto_venta: int | None = None, texto: str | None = None, renglones: list[dict] | None = None,
 ) -> int:
     """Registra el pedido como pendiente y manda el código por mail. Devuelve el id del pedido."""
     motivo = db.bloqueado()
@@ -50,6 +51,8 @@ def pedir(
         if not cfg.email.habilitado or not cfg.email.enviar_a:
             raise PedidoError("Para confirmar por código hay que habilitar [email] en config.ini.")
     cliente = db.buscar_cliente(cliente_texto)
+    if renglones:   # ya validados: el total sale de ellos, no de un importe suelto
+        monto, detalle = detalle_renglones.total(renglones), detalle_renglones.descripcion(renglones)
     importe = parsear_monto(monto)
     # El punto de venta se elige por servicio: el indicado, el que nombra la frase, o el predeterminado.
     pv = ficha.elegir_punto_venta(db, cfg, punto_venta, texto, cliente_pv=cliente.punto_venta)
@@ -66,6 +69,8 @@ def pedir(
         raise PedidoError(f"Superaría el máximo diario de {sg.max_importe_por_dia:,.0f}.")
 
     pid = db.crear_pedido(cliente.id, importe, detalle, desde.isoformat() if desde else None, hasta.isoformat() if hasta else None, pv)
+    if renglones:
+        db.actualizar_pedido(pid, renglones=detalle_renglones.a_json(renglones))
     if pantalla:
         db.actualizar_pedido(pid, codigo_hash="PANTALLA", vence=int(time.time()) + sg.minutos_codigo * 60)
         return pid
@@ -81,6 +86,7 @@ def pedir(
             [cfg.email.enviar_a],
             f"Clarita: código para facturar ({codigo})",
             f"Pedido #{pid}\nFactura C a {cliente.nombre}\nImporte: $ {importe:,.2f} ({cfg.ambiente})\nPunto de venta: {pv}\n"
+            + "".join(f"  · {r['descripcion']} — {r['cantidad']} x $ {Decimal(r['precio']):,.2f}\n" for r in renglones or [])
             + (f"Período: {desde:%d/%m/%Y} al {hasta:%d/%m/%Y}\n" if desde and hasta else "") + "\n"
             f"Código: {codigo}\nVence en {sg.minutos_codigo} minutos.\n\n"
             "Si no pediste esta factura, ignorá este mail y no pasa nada.",
@@ -134,7 +140,7 @@ def _emitir(cfg: Config, db: DB, fact: Facturador, pedido_id: int, p):
     try:
         r = fact.facturar(
             f"#{p['cliente_id']}", Decimal(str(p["importe"])), descripcion=p["detalle"], desde=desde, hasta=hasta,
-            punto_venta=p["punto_venta"],
+            punto_venta=p["punto_venta"], renglones=detalle_renglones.de_json(p["renglones"]),
         )
     except Exception as exc:
         db.actualizar_pedido(pedido_id, estado="fallido", error=str(exc)[:500])

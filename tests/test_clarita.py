@@ -455,7 +455,7 @@ def test_web_factura_completa(web):
     assert f.db.facturas() == []  # decir solo pide; todavía no emitió
     v = d["vista"]  # la vista previa trae todo lo que va a salir impreso
     assert v["cliente"]["nombre"] == "José Pérez" and v["total"] == "50000.00" and v["fecha"] == reloj.hoy().isoformat()
-    assert v["descripcion"] == "Servicios de diciembre" and v["emisor"]["cuit"] and v["cliente"]["condicion"]
+    assert v["renglones"][0]["descripcion"] == "Servicios de diciembre" and v["emisor"]["cuit"] and v["cliente"]["condicion"]
     ok = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
     assert ok["numero"] == "00003-00000042" and ok["cae"] == "76123456789012"
     pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765")
@@ -2752,6 +2752,33 @@ def test_web_la_vista_previa_muestra_lo_mismo_que_el_pdf(web):
     c, post, f, cfg = web
     detalle = "Configuración remota de servicios de respaldo en nube en clientes varios, con asistencias remotas incluidas"
     v = post("/api/decir", {"frase": f"facturale 1000 a jose por {detalle}"}).get_json()["vista"]
-    assert v["descripcion"] == detalle and v["periodo"] is None and "-" not in v["emisor"]["cuit"]
+    assert v["renglones"][0]["descripcion"] == detalle and v["periodo"] is None and "-" not in v["emisor"]["cuit"]
     v = post("/api/decir", {"frase": "facturale 1000 a jose", "desde": "2026-10-01", "hasta": "2026-10-31"}).get_json()["vista"]
     assert v["periodo"] == {"desde": "2026-10-01", "hasta": "2026-10-31"}
+
+
+def test_web_editar_el_detalle_y_agregar_renglones(web):
+    from pypdf import PdfReader
+    import io
+
+    c, post, f, cfg = web
+    d = post("/api/decir", {"frase": "facturale 10.000 a jose por alquiler diciembre"}).get_json()
+    # datos mal cargados: se avisa y el pedido original sigue en pie
+    for malo in ([], [{"descripcion": "", "cantidad": "1", "precio": "1"}], [{"descripcion": "x", "cantidad": "0", "precio": "1"}],
+                 [{"descripcion": "x", "cantidad": "1", "precio": "abc"}], [{"descripcion": "x", "cantidad": "1", "precio": "1"}] * 11):
+        assert post("/api/pedido/editar", {"pedido": d["pedido"], "renglones": malo}).status_code == 400
+    assert f.db.pedido(d["pedido"])["estado"] == "pendiente"
+    n = post("/api/pedido/editar", {"pedido": d["pedido"], "renglones": [
+        {"descripcion": "Alquiler de diciembre", "cantidad": "1", "precio": "10.000"},
+        {"descripcion": "Expensas", "cantidad": "2", "precio": "1.500,50"},
+    ]}).get_json()
+    assert n["importe"] == "13001.00" and n["vista"]["total"] == "13001.00"
+    assert [r["subtotal"] for r in n["vista"]["renglones"]] == ["10000.00", "3001.00"]
+    assert f.db.pedido(d["pedido"])["estado"] == "cancelado"   # el anterior ya no se puede emitir
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400
+    ok = post("/api/confirmar", {"pedido": n["pedido"]}).get_json()
+    fila = f.db.factura(ok["factura_id"])
+    assert fila["importe"] == 13001.0 and fila["descripcion"] == "Alquiler de diciembre; Expensas"
+    pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765").data
+    texto = PdfReader(io.BytesIO(pdf_)).pages[0].extract_text()
+    assert "Expensas" in texto and "1500,50" in texto and "3001,00" in texto and "13001,00" in texto
