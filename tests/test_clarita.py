@@ -2143,6 +2143,41 @@ def test_web_icono_para_el_iphone(web):
     assert r.status_code == 200 and r.data.startswith(b"\x89PNG")
 
 
+def test_pdf_tiene_el_formato_del_modelo_y_el_detalle_entero(tmp_path):
+    from pypdf import PdfReader
+
+    from clarita import pdf
+
+    detalle = ("Configuración remota de servicios de respaldo en nube en clientes R. Allemanni, G Vidart y Dosisur. "
+               "10 Asistencias remotas en clientes varios")
+    ruta = pdf.generar(pdf.DatosPDF(
+        emisor_cuit=20123456786, emisor_nombre="MARCO EJEMPLO", emisor_domicilio="Calle 1", emisor_condicion="Responsable Monotributo",
+        emisor_iibb="123", emisor_inicio="01/08/2023", punto_venta=4, numero=21, fecha=date(2026, 7, 24), concepto=2,
+        cliente_nombre="CLIENTE EJEMPLO", cliente_doc_tipo=80, cliente_doc_nro=27111222334, cliente_condicion=1,
+        cliente_domicilio="Calle 2", descripcion=detalle, importe=Decimal("2650000"), cae="76000000000000", cae_vto=date(2026, 8, 3),
+    ), tmp_path / "f.pdf")
+    texto = " ".join(PdfReader(ruta).pages[0].extract_text().split())
+    for esperado in ("Razón Social:", "Código", "U. Medida", "otras", "% Bonif", "Imp. Bonif.", "2650000,00", "20123456786"):
+        assert esperado in texto
+    for palabra in detalle.split():
+        assert palabra in texto
+
+
+def test_web_periodo_elegido_en_la_pagina(web):
+    c, post, f, cfg = web
+    frase = "facturale 50.000 a jose"
+    assert "las dos fechas" in post("/api/decir", {"frase": frase, "desde": "2026-10-01"}).get_json()["error"]
+    assert "empieza después" in post("/api/decir", {"frase": frase, "desde": "2026-10-31", "hasta": "2026-10-01"}).get_json()["error"]
+    d = post("/api/decir", {"frase": frase, "desde": "2026-10-01", "hasta": "2026-10-31"}).get_json()
+    assert (d["desde"], d["hasta"]) == ("2026-10-01", "2026-10-31")
+    p = f.db.pedido(d["pedido"])
+    assert (str(p["desde"]), str(p["hasta"])) == ("2026-10-01", "2026-10-31")
+    assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 200
+    xml = next(cuerpo for accion, cuerpo in reversed(f.wsfe.sesion.pedidos) if "FECAESolicitar" in accion)
+    assert "<ar:FchServDesde>20261001</ar:FchServDesde>" in xml and "<ar:FchServHasta>20261031</ar:FchServHasta>" in xml
+    assert f"<ar:FchVtoPago>{reloj.hoy():%Y%m%d}</ar:FchVtoPago>" in xml   # vence el día que se emite, no al final del período
+
+
 # --- resumen: buscador de clientes (elegir o escribir para aproximar) ---
 def _clientes_para_resumen(f, cfg):
     ficha.sembrar(cfg, f.db)
@@ -2711,3 +2746,12 @@ def test_el_pdf_de_contado_no_muestra_periodo_ni_vencimiento_de_pago(tmp_path):
     assert "Período" not in texto()                                   # un duplicado rearmado desde ARCA sin fechas tampoco lo muestra
     viejo = texto(servicio_desde=date(2026, 12, 1), servicio_hasta=date(2026, 12, 31), vto_pago=date(2027, 1, 10))
     assert "Período Facturado Desde: 01/12/2026" in viejo and "Fecha de Vto. para el pago: 10/01/2027" in viejo   # las facturas viejas no cambian
+
+
+def test_web_la_vista_previa_muestra_lo_mismo_que_el_pdf(web):
+    c, post, f, cfg = web
+    detalle = "Configuración remota de servicios de respaldo en nube en clientes varios, con asistencias remotas incluidas"
+    v = post("/api/decir", {"frase": f"facturale 1000 a jose por {detalle}"}).get_json()["vista"]
+    assert v["descripcion"] == detalle and v["periodo"] is None and "-" not in v["emisor"]["cuit"]
+    v = post("/api/decir", {"frase": "facturale 1000 a jose", "desde": "2026-10-01", "hasta": "2026-10-31"}).get_json()["vista"]
+    assert v["periodo"] == {"desde": "2026-10-01", "hasta": "2026-10-31"}

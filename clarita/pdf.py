@@ -77,9 +77,9 @@ def fmt(d: date | None) -> str:
     return d.strftime("%d/%m/%Y") if d else ""
 
 
-def cuit_fmt(n: int) -> str:
-    s = str(n)
-    return f"{s[:2]}-{s[2:10]}-{s[10:]}" if len(s) == 11 else s
+def num(m: Decimal) -> str:
+    """Los importes como los imprime ARCA: 2650000,00 (sin separador de miles ni signo)."""
+    return f"{Decimal(m):.2f}".replace(".", ",")
 
 
 def _entra(c, texto: str, fuente: str, tam: float, ancho_max: float) -> str:
@@ -151,16 +151,16 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     c.drawCentredString(medio, top - 7 * mm - 12.5 * mm, "COD. 011")
 
     # Emisor (izquierda)
-    y = top - 16 * mm
-    c.setFont("Helvetica-Bold", 14)
-    c.drawString(m + 4 * mm, y, d.emisor_nombre[:34])
-    c.setFont("Helvetica", 9)
-    x_emisor, limite = m + 4 * mm, medio - 3 * mm
+    x_emisor, limite = m + 3 * mm, medio - 3 * mm
+    ancho_nombre = medio - caja / 2 - m - 4 * mm
+    c.setFont("Helvetica-Bold", 11)
+    c.drawCentredString(m + 2 * mm + ancho_nombre / 2, top - 16 * mm, _entra(c, d.emisor_nombre, "Helvetica-Bold", 11, ancho_nombre))
+    y = top - 23 * mm
     for etiqueta, valor in (
-        ("Domicilio comercial: ", d.emisor_domicilio),
+        ("Razón Social: ", d.emisor_nombre),
+        ("Domicilio Comercial: ", d.emisor_domicilio),
         ("Condición frente al IVA: ", d.emisor_condicion),
     ):
-        y -= 8 * mm
         c.setFont("Helvetica-Bold", 8.5)
         c.drawString(x_emisor, y, etiqueta)
         x_valor = x_emisor + c.stringWidth(etiqueta, "Helvetica-Bold", 8.5)
@@ -172,6 +172,7 @@ def generar(d: DatosPDF, destino: Path) -> Path:
         for extra in lineas[1:]:
             y -= 4 * mm
             c.drawString(x_valor, y, extra)
+        y -= 7 * mm
 
     # Comprobante (derecha)
     x = medio + 12 * mm
@@ -181,7 +182,7 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     filas = (
         ("Punto de Venta: ", f"{d.punto_venta:05d}    Comp. Nro: {d.numero:08d}"),
         ("Fecha de Emisión: ", fmt(d.fecha)),
-        ("CUIT: ", cuit_fmt(d.emisor_cuit)),
+        ("CUIT: ", str(d.emisor_cuit)),
         ("Ingresos Brutos: ", d.emisor_iibb),
         ("Fecha de Inicio de Actividades: ", d.emisor_inicio),
     )
@@ -212,57 +213,80 @@ def generar(d: DatosPDF, destino: Path) -> Path:
     alto_rec = 25 * mm
     c.rect(m, y - alto_rec - 1 * mm, ancho - 2 * m, alto_rec)
     tipo = TIPOS_DOC_NOMBRE.get(d.cliente_doc_tipo, str(d.cliente_doc_tipo))
-    doc = cuit_fmt(d.cliente_doc_nro) if d.cliente_doc_tipo in (80, 86) else str(d.cliente_doc_nro)
+    doc = str(d.cliente_doc_nro)
     if d.cliente_doc_tipo == 99:
         doc, tipo = "-", "Doc."
-    filas = (
-        (f"{tipo}: ", doc, "Condición frente al IVA: ", CONDICION_POR_CODIGO.get(d.cliente_condicion, "")),
-        ("Apellido y Nombre / Razón Social: ", d.cliente_nombre, "", ""),
-        ("Domicilio: ", d.cliente_domicilio or "", "", ""),
-        ("Condición de venta: ", "Contado", "", ""),
-    )
-    yy = y - 6 * mm
-    derecha = m + 78 * mm
-    for e1, v1, e2, v2 in filas:
-        c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(m + 4 * mm, yy, e1)
-        x1 = m + 4 * mm + c.stringWidth(e1, "Helvetica-Bold", 8.5)
-        c.setFont("Helvetica", 8.5)
-        c.drawString(x1, yy, _entra(c, v1, "Helvetica", 8.5, (derecha - 3 * mm if e2 else ancho - m - 4 * mm) - x1))
-        if e2:
-            c.setFont("Helvetica-Bold", 8.5)
-            c.drawString(derecha, yy, e2)
-            x2 = derecha + c.stringWidth(e2, "Helvetica-Bold", 8.5)
-            c.setFont("Helvetica", 8.5)
-            c.drawString(x2, yy, _entra(c, v2, "Helvetica", 8.5, ancho - m - 4 * mm - x2))
-        yy -= 5.5 * mm
+
+    def campo(x: float, yy: float, etiqueta: str, valor: str, hasta: float) -> None:
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(x, yy, etiqueta)
+        x_valor = x + c.stringWidth(etiqueta, "Helvetica-Bold", 8) + 1 * mm
+        c.setFont("Helvetica", 8)
+        c.drawString(x_valor, yy, _entra(c, valor, "Helvetica", 8, hasta - x_valor))
+
+    izq, fin = m + 2 * mm, ancho - m - 2 * mm
+    c2 = m + 62 * mm
+    campo(izq, y - 5 * mm, f"{tipo}:", doc, c2 - 2 * mm)
+    campo(c2, y - 5 * mm, "Apellido y Nombre / Razón Social:", d.cliente_nombre, fin)
+    c3 = m + 92 * mm
+    campo(izq, y - 11 * mm, "Condición frente al IVA:", CONDICION_POR_CODIGO.get(d.cliente_condicion, ""), c3 - 2 * mm)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawString(c3, y - 11 * mm, "Domicilio:")
+    x_dom = c3 + c.stringWidth("Domicilio:", "Helvetica-Bold", 8) + 1 * mm
+    lineas = simpleSplit(d.cliente_domicilio or "", "Helvetica", 8, fin - x_dom) or [""]
+    if len(lineas) > 2:
+        lineas = [lineas[0], _entra(c, " ".join(lineas[1:]), "Helvetica", 8, fin - x_dom)]
+    c.setFont("Helvetica", 8)
+    for i, linea in enumerate(lineas):
+        c.drawString(x_dom, y - 11 * mm - i * 3.5 * mm, linea)
+    campo(izq, y - 19 * mm, "Condición de venta:", "Contado", fin)
     y -= alto_rec + 3 * mm
 
-    # Detalle
-    cols = [m, m + 105 * mm, m + 125 * mm, m + 152 * mm, ancho - m]
-    c.setFillColor(colors.HexColor("#DDDDDD"))
+    # Detalle: las mismas columnas que el comprobante de ARCA
+    anchos = (13, 44.5, 20.5, 13.5, 26, 10.5, 23, 29)   # en mm; suman el ancho útil (180)
+    cols = [m]
+    for w in anchos:
+        cols.append(cols[-1] + w * mm)
+    c.setFillColor(colors.HexColor("#CCCCCC"))
     c.rect(m, y - 7 * mm, ancho - 2 * m, 7 * mm, fill=1)
     c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 8.5)
-    for texto, x0 in zip(("Producto / Servicio", "Cantidad", "Precio Unit.", "Subtotal"), cols):
-        c.drawString(x0 + 2 * mm, y - 4.8 * mm, texto)
-    y -= 13 * mm
-    c.setFont("Helvetica", 9)
-    c.drawString(cols[0] + 2 * mm, y, d.descripcion[:70] or CONCEPTOS.get(d.concepto, ""))
-    c.drawRightString(cols[2] - 4 * mm, y, "1,00")
-    c.drawRightString(cols[3] - 3 * mm, y, pesos(d.importe))
-    c.drawRightString(cols[4] - 3 * mm, y, pesos(d.importe))
+    for x0 in cols[1:-1]:
+        c.line(x0, y, x0, y - 7 * mm)
+    c.setFont("Helvetica-Bold", 7.5)
+    titulos = ("Código", "Producto / Servicio", "Cantidad", "U. Medida", "Precio Unit.", "% Bonif", "Imp. Bonif.", "Subtotal")
+    for i, texto in enumerate(titulos):
+        if i < 2:
+            c.drawString(cols[i] + 1.5 * mm, y - 4.6 * mm, texto)
+        else:
+            c.drawCentredString((cols[i] + cols[i + 1]) / 2, y - 4.6 * mm, texto)
+    y -= 11.5 * mm
+    c.setFont("Helvetica", 8)
+    c.drawString(cols[0] + 1.5 * mm, y, "1")
+    c.drawRightString(cols[3] - 1.5 * mm, y, "1,00")
+    c.drawCentredString((cols[3] + cols[4]) / 2, y, "otras")
+    c.drawCentredString((cols[3] + cols[4]) / 2, y - 3.5 * mm, "unidades")
+    c.drawRightString(cols[5] - 1.5 * mm, y, num(d.importe))
+    c.drawRightString(cols[6] - 1.5 * mm, y, num(0))
+    c.drawRightString(cols[7] - 1.5 * mm, y, num(0))
+    c.drawRightString(cols[8] - 1.5 * mm, y, num(d.importe))
+    base = 62 * mm
+    # El detalle va entero, en los renglones que haga falta (hasta donde empiezan los totales).
+    renglones = simpleSplit(d.descripcion or CONCEPTOS.get(d.concepto, ""), "Helvetica", 8, cols[2] - cols[1] - 3 * mm)
+    maximo = int((y - (base + 25 * mm)) / (3.5 * mm)) + 1
+    if len(renglones) > maximo:
+        renglones = renglones[:maximo - 1] + [renglones[maximo - 1] + "…"]
+    for i, renglon in enumerate(renglones):
+        c.drawString(cols[1] + 1.5 * mm, y - i * 3.5 * mm, _entra(c, renglon, "Helvetica", 8, cols[2] - cols[1] - 2 * mm))
 
     # Totales
-    base = 62 * mm
     c.rect(m, base, ancho - 2 * m, 22 * mm)
     c.setFont("Helvetica-Bold", 10)
     for i, (etq, val) in enumerate(
-        (("Subtotal: ", d.importe), ("Importe Otros Tributos: ", Decimal(0)), ("Importe Total: ", d.importe))
+        (("Subtotal: $", d.importe), ("Importe Otros Tributos: $", Decimal(0)), ("Importe Total: $", d.importe))
     ):
         yy = base + 16 * mm - i * 6 * mm
         c.drawRightString(ancho - m - 45 * mm, yy, etq)
-        c.drawRightString(ancho - m - 4 * mm, yy, pesos(val))
+        c.drawRightString(ancho - m - 4 * mm, yy, num(val))
 
     # QR y CAE
     lado = 32 * mm

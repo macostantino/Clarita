@@ -144,6 +144,7 @@
     background-repeat:no-repeat; background-position:right 13px center; }
   input::placeholder { color:color-mix(in srgb, var(--mut) 70%, transparent); }
   input:focus, select:focus { outline:none; border-color:var(--acc); background:var(--card); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 17%, transparent); }
+  input[type=date] { min-width:0; min-height:48px; -webkit-appearance:none; appearance:none; }   /* en iPhone, si no, se sale de su caja */
   input[type=checkbox] { accent-color:var(--acc); }
   label { display:block; font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; }
   .combo { position:relative; }
@@ -157,6 +158,7 @@
   .sug .vacio { padding:10px 12px; color:var(--mut); font-size:14px; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
   .grid > div { display:flex; flex-direction:column; justify-content:flex-end; }   /* si una etiqueta ocupa dos renglones, las cajas siguen alineadas */
+  .grid > div { min-width:0; }
 
   /* --- botones --- */
   button { padding:11px 17px; border-radius:13px; border:1px solid var(--line); background:var(--card); font-weight:600; font-size:15px; cursor:pointer;
@@ -327,6 +329,11 @@
       <span class="mut" style="white-space:nowrap">Servicio</span>
       <select id="pv"></select>
     </div>
+    <div class="grid" style="margin-top:10px">
+      <div><label>Período desde</label><input type="date" id="f-desde"></div>
+      <div><label>Hasta</label><input type="date" id="f-hasta"></div>
+    </div>
+    <div class="mut">Opcional. Vacío: factura de contado, sin período.</div>
     <div class="chips" id="chips"></div>
   </div>
 
@@ -578,7 +585,7 @@ $('f').onsubmit = async (ev) => {
   const frase = $('frase').value.trim(); if (!frase) return;
   $('enviar').disabled = true;
   try {
-    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null, historial: CHARLA });
+    const d = await api('/api/decir', { frase, punto_venta: $('pv').value || null, historial: CHARLA, desde: $('f-desde').value, hasta: $('f-hasta').value });
     if (d.tipo === 'pregunta') {
       CHARLA = [...CHARLA, { rol:'yo', texto:frase }, { rol:'clarita', texto:d.texto }].slice(-6);
       $('frase').value = '';
@@ -588,7 +595,7 @@ $('f').onsubmit = async (ev) => {
     } else {
       CHARLA = [];
       if (d.tipo === 'resumen') { mostrar([avisoIA(d), el('div', { class:'mut' }, 'Resumen'), ...resumenNodos(d)]); }
-      else pedirConfirmacion(d);
+      else { pedirConfirmacion(d); $('f-desde').value = $('f-hasta').value = ''; }   // que no quede para la factura siguiente
     }
   } catch (e) { mostrar([el('div', { class:'err' }, e.message)]); }
   $('enviar').disabled = false;
@@ -669,13 +676,14 @@ function vistaPrevia(d) {
   return el('div', { class:'previa' },
     el('div', { class:'previa-cab' }, el('span', { class:'letra' }, 'C'), el('div', {}, el('b', {}, 'FACTURA'), el('div', { class:'mut' }, 'COD. 011'))),
     v.homologacion ? el('div', { class:'aviso amarillo' }, 'Homologación: es de prueba, sin validez fiscal.') : '',
-    bloque('Comprobante', dato('Punto de venta', String(d.punto_venta).padStart(5, '0')), dato('Número', 'lo asigna ARCA al emitir'), dato('Fecha de emisión', fecha(v.fecha))),
+    bloque('Comprobante', dato('Punto de venta', String(d.punto_venta).padStart(5, '0')), dato('Número', 'lo asigna ARCA al emitir'), dato('Fecha de emisión', fecha(v.fecha)),
+      v.periodo ? dato('Período facturado', `${fecha(v.periodo.desde)} al ${fecha(v.periodo.hasta)}`) : '',
+      v.periodo ? dato('Vto. para el pago', fecha(v.fecha)) : ''),
     bloque('Emisor', dato('Razón social', e.nombre), dato('CUIT', e.cuit), dato('Domicilio comercial', e.domicilio), dato('Condición frente al IVA', e.condicion),
       dato('Ingresos Brutos', e.iibb), dato('Inicio de actividades', e.inicio)),
     bloque('Cliente', dato('Apellido y nombre / Razón social', c.nombre), dato(c.doc_tipo, c.doc), dato('Condición frente al IVA', c.condicion),
       dato('Domicilio', c.domicilio), dato('Condición de venta', v.condicion_venta)),
     bloque('Detalle', dato('Producto / Servicio', v.descripcion), dato('Cantidad', '1,00'), dato('Precio unitario', money(v.total)), dato('Subtotal', money(v.total))),
-    v.descripcion_cortada ? el('div', { class:'aviso amarillo' }, '⚠ La descripción es larga: en la factura sale cortada como se ve arriba.') : '',
     el('div', { class:'previa-total' }, el('span', {}, 'Importe total'), el('b', { class:'num' }, money(v.total))));
 }
 

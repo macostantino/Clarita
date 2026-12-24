@@ -95,10 +95,11 @@ class Facturador:
         concepto = cfg.concepto
         if concepto in (2, 3):
             # Venta de contado: ARCA exige estas tres fechas en servicios, pero sin período ni plazo: todas son la de la
-            # factura (hoy). El PDF no las muestra; el mes o lo que haga falta va en la descripción.
+            # factura (hoy), y el PDF no las muestra; si se elige un período, se manda
+            # y se imprime. Por defecto, el mes o lo que haga falta va en la descripción.
             desde = desde or fecha
             hasta = hasta or fecha
-            vto = max(fecha, hasta)
+            vto = fecha   # de contado: vence el día que se emite, también cuando se indica un período
         else:
             desde = hasta = vto = None
         pv = ficha.elegir_punto_venta(self.db, cfg, punto_venta, cliente_pv=cliente.punto_venta)

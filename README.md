@@ -175,7 +175,7 @@ python -m clarita facturas                          # últimas facturas emitidas
 ```
 
 - El cliente se busca por nombre (o parte, sin importar acentos), documento o `#id`.
-- Todas las facturas son de contado y llevan la fecha de hoy. Sin período facturado ni vencimiento: ARCA exige esas fechas en servicios, así que Clarita manda la de hoy en las tres y el PDF no las muestra. El mes o lo que haga falta lo escribís en la descripción.
+- Todas las facturas son de contado y llevan la fecha de hoy. Sin período facturado ni vencimiento: ARCA exige esas fechas en servicios, así que Clarita manda la de hoy en las tres y el PDF no las muestra. El mes o lo que haga falta lo escribís en la descripción. Si de todos modos hace falta un período, en la página se completan «Período desde / Hasta»: va a ARCA y sale en el PDF, con vencimiento en la fecha de emisión.
 - El PDF queda en `facturas/`.
 
 ## 4 bis. Resúmenes y pedidos con confirmación por código

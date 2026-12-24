@@ -456,9 +456,22 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             origen = "elegido"
         elif pv_frase:
             origen = "frase"
-        r = armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen)
+        r = armar_pedido(cliente, a.monto, a.detalle, pv, origen=origen, **_periodo(d))
         r["interprete"], r["aviso_ia"] = via, aviso_ia
         return r
+
+    def _periodo(d):
+        """El período facturado que se eligió en la página. Sin fechas, es de contado: sin período."""
+        desde, hasta = str(d.get("desde") or ""), str(d.get("hasta") or "")
+        if not (desde or hasta):
+            return {}
+        try:
+            desde, hasta = date.fromisoformat(desde), date.fromisoformat(hasta)
+        except ValueError as exc:
+            raise ValueError("Para el período completá las dos fechas, desde y hasta.") from exc
+        if desde > hasta:
+            raise ValueError("El período empieza después de terminar: revisá las fechas.")
+        return {"desde": desde, "hasta": hasta}
 
     def _porque(origen, cliente, pv):
         """Por qué se eligió ese punto de venta, dicho para quien está por confirmar la factura."""
@@ -474,39 +487,39 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
                                "se usa el predeterminado de tu ficha.",
         }.get(origen, "")
 
-    def _vista_previa(cliente, monto, detalle, pv):
+    def _vista_previa(cliente, monto, detalle, pv, desde, hasta):
         """Todo lo que va a salir impreso en la factura, para revisarlo antes de mandarla a ARCA.
 
         Son los mismos datos que usa Facturador.facturar; lo único que falta es lo que da ARCA al autorizar (número y CAE).
         """
         emisor = ficha.emisor_actual(cfg, db)
         consumidor = cliente.doc_tipo == 99
-        doc = "-" if consumidor else (
-            pdf_factura.cuit_fmt(cliente.doc_nro) if cliente.doc_tipo in (80, 86) else str(cliente.doc_nro))
-        descripcion = detalle or cfg.descripcion
+        hoy = reloj.hoy()
+        # Igual que el PDF: el período solo se imprime si no es el de una factura de contado (todo con la fecha de hoy).
+        hay_periodo = desde and not (desde == hasta == hoy)
         return {
             "emisor": {
-                "nombre": emisor.razon_social, "cuit": pdf_factura.cuit_fmt(emisor.cuit), "domicilio": emisor.domicilio,
+                "nombre": emisor.razon_social, "cuit": str(emisor.cuit), "domicilio": emisor.domicilio,
                 "condicion": emisor.condicion_iva, "iibb": emisor.ingresos_brutos, "inicio": emisor.inicio_actividades,
             },
-            "fecha": reloj.hoy().isoformat(),
+            "fecha": hoy.isoformat(),
+            "periodo": {"desde": desde.isoformat(), "hasta": hasta.isoformat()} if hay_periodo else None,
             "cliente": {
                 "nombre": cliente.nombre,
                 "doc_tipo": "Doc." if consumidor else TIPOS_DOC_NOMBRE.get(cliente.doc_tipo, str(cliente.doc_tipo)),
-                "doc": doc,
+                "doc": "-" if consumidor else str(cliente.doc_nro),
                 "condicion": CONDICION_POR_CODIGO.get(cliente.condicion_iva, ""),
                 "domicilio": cliente.domicilio or "",
             },
             "condicion_venta": "Contado",
-            "descripcion": descripcion[:70],          # el PDF imprime hasta 70 caracteres
-            "descripcion_cortada": len(descripcion) > 70,
+            "descripcion": detalle or cfg.descripcion,   # el PDF la imprime entera
             "total": str(parsear_monto(monto)),
             "homologacion": not cfg.produccion,
         }
 
-    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None):
+    def armar_pedido(cliente, monto, detalle, pv, agenda_id=None, origen=None, desde=None, hasta=None):
         """Crea el pedido pendiente (con sus topes y su confirmación) y arma lo que ve la pantalla."""
-        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, punto_venta=pv)
+        pid = pedidos.pedir(cfg, db, f"#{cliente.id}", monto, detalle, desde, hasta, punto_venta=pv)
         if agenda_id:
             db.actualizar_pedido(pid, agenda_id=agenda_id)
         alias = next((p["alias"] for p in db.puntos_venta(cfg.ambiente) if p["numero"] == pv), "")
@@ -521,7 +534,9 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             "cliente": cliente.nombre,
             "importe": str(monto),
             "detalle": detalle,
-            "vista": _vista_previa(cliente, monto, detalle, pv),
+            "desde": desde.isoformat() if desde else None,
+            "hasta": hasta.isoformat() if hasta else None,
+            "vista": _vista_previa(cliente, monto, detalle, pv, desde, hasta),
             "confirmacion": cfg.seguridad.confirmacion,
         }
 
