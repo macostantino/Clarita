@@ -992,6 +992,20 @@ class DB:
             raise LookupError(f"No existe la factura #{factura_id}.")
         return fila
 
+    def facturas_entre(self, desde: str, hasta: str, ambiente: str, cliente_ids: list[int] | None = None) -> list:
+        """Cada comprobante entre dos fechas (inclusive), del más nuevo al más viejo: el detalle del resumen."""
+        sql = (
+            "SELECT f.id, f.fecha, f.punto_venta, f.tipo_cbte, f.numero, f.importe, f.descripcion, f.origen, c.nombre AS cliente "
+            "FROM facturas f JOIN clientes c ON c.id = f.cliente_id WHERE f.ambiente = ? AND f.fecha >= ? AND f.fecha <= ?"
+        )
+        params: list = [ambiente, desde, hasta]
+        if cliente_ids is not None:
+            if not cliente_ids:
+                return []
+            sql += f" AND c.id IN ({', '.join('?' for _ in cliente_ids)})"
+            params.extend(int(i) for i in cliente_ids)
+        return list(self._ejecutar(sql + " ORDER BY f.fecha DESC, f.id DESC", tuple(params)))
+
     def facturas(self, limite: int = 20) -> list:
         return list(
             self._ejecutar(

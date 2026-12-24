@@ -453,6 +453,9 @@ def test_web_factura_completa(web):
     d = r.get_json()
     assert r.status_code == 200 and d["tipo"] == "facturar" and d["importe"] == "50000.00"
     assert f.db.facturas() == []  # decir solo pide; todavía no emitió
+    v = d["vista"]  # la vista previa trae todo lo que va a salir impreso
+    assert v["cliente"]["nombre"] == "José Pérez" and v["total"] == "50000.00" and v["fecha"] == reloj.hoy().isoformat()
+    assert v["descripcion"] == "Servicios de diciembre" and v["emisor"]["cuit"] and v["cliente"]["condicion"]
     ok = post("/api/confirmar", {"pedido": d["pedido"]}).get_json()
     assert ok["numero"] == "00003-00000042" and ok["cae"] == "76123456789012"
     pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765")
@@ -460,6 +463,9 @@ def test_web_factura_completa(web):
     assert post("/api/confirmar", {"pedido": d["pedido"]}).status_code == 400  # no se emite dos veces
     lista = c.get("/api/facturas", base_url="http://127.0.0.1:8765").get_json()
     assert lista[0]["cliente"] == "José Pérez" and lista[0]["importe"] == "50000.0"
+    hoy = reloj.hoy().isoformat()
+    res = post("/api/resumen", {"desde": hoy, "hasta": hoy}).get_json()["facturas"]  # el resumen lista cada factura
+    assert [(x["id"], x["cliente"], x["detalle"]) for x in res] == [(ok["factura_id"], "José Pérez", "Servicios de diciembre")]
     assert c.get("/factura/999.pdf", base_url="http://127.0.0.1:8765").status_code == 404
 
 
@@ -1868,9 +1874,13 @@ def test_reloj_usa_la_hora_de_argentina_y_no_la_del_servidor():
 def test_cada_menu_muestra_solo_lo_suyo():
     html = (Path(__file__).resolve().parents[1] / "clarita" / "static" / "index.html").read_text(encoding="utf-8")
     inicio = html[html.index('<div id="inicio">'):html.index('<div class="tabs">')]
-    # el cuadro de facturar, el aviso de la agenda y los avisos viven juntos, en un bloque que solo muestra Facturas
-    for pieza in ('id="f"', 'id="agenda-hoy"', 'id="res"', 'id="avisos-hoy"', 'id="chip-lim"'):
+    # el cuadro de facturar y los avisos viven juntos, en un bloque que solo muestra Facturas
+    for pieza in ('id="f"', 'id="res"', 'id="avisos-hoy"', 'id="chip-lim"'):
         assert pieza in inicio, pieza
+    # la alerta de «te toca facturar» no ocupa la pantalla principal: está en la campanita, que se despliega al tocarla
+    assert 'id="agenda-hoy"' not in inicio
+    panel = html[html.index('<div id="campana-panel" class="hide">'):html.index('<div id="inicio">')]
+    assert 'id="agenda-hoy"' in panel and 'id="t-avisos"' in panel
     assert "$('inicio').classList.toggle('hide', b.dataset.t !== 'facturas')" in html
     # los formularios que casi no se usan arrancan plegados
     for pieza in ('id="c-form"', 'id="pv-form"', 'Cargar facturación de fuera de Clarita', 'Editar los topes anuales', 'Nuevo vencimiento'):
@@ -2736,3 +2746,12 @@ def test_el_pdf_de_contado_no_muestra_periodo_ni_vencimiento_de_pago(tmp_path):
     assert "Período" not in texto()                                   # un duplicado rearmado desde ARCA sin fechas tampoco lo muestra
     viejo = texto(servicio_desde=date(2026, 12, 1), servicio_hasta=date(2026, 12, 31), vto_pago=date(2027, 1, 10))
     assert "Período Facturado Desde: 01/12/2026" in viejo and "Fecha de Vto. para el pago: 10/01/2027" in viejo   # las facturas viejas no cambian
+
+
+def test_web_la_vista_previa_muestra_lo_mismo_que_el_pdf(web):
+    c, post, f, cfg = web
+    detalle = "Configuración remota de servicios de respaldo en nube en clientes varios, con asistencias remotas incluidas"
+    v = post("/api/decir", {"frase": f"facturale 1000 a jose por {detalle}"}).get_json()["vista"]
+    assert v["descripcion"] == detalle and v["periodo"] is None and "-" not in v["emisor"]["cuit"]
+    v = post("/api/decir", {"frase": "facturale 1000 a jose", "desde": "2026-10-01", "hasta": "2026-10-31"}).get_json()["vista"]
+    assert v["periodo"] == {"desde": "2026-10-01", "hasta": "2026-10-31"}
