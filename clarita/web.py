@@ -450,7 +450,7 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         return r
 
     def _periodo(d):
-        """El período facturado que se eligió en la página. Sin fechas, lo decide el facturador (1° del mes a hoy)."""
+        """El período facturado que se eligió en la página. Sin fechas, es de contado: sin período."""
         desde, hasta = str(d.get("desde") or ""), str(d.get("hasta") or "")
         if not (desde or hasta):
             return {}

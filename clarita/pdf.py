@@ -193,11 +193,13 @@ def generar(d: DatosPDF, destino: Path) -> Path:
         c.setFont("Helvetica", 8.5)
         c.drawString(x + c.stringWidth(etiqueta, "Helvetica-Bold", 8.5), y, valor)
 
-    # Período (servicios)
+    # Período (servicios): las facturas de contado de Clarita llevan todas las fechas iguales a la de emisión y no
+    # muestran el recuadro; solo se dibuja si hay un período o un vencimiento reales (facturas viejas o hechas fuera).
     y = top - 50 * mm
-    if d.concepto in (2, 3):
+    de_contado = all(x in (None, d.fecha) for x in (d.servicio_desde, d.servicio_hasta, d.vto_pago))
+    if d.concepto in (2, 3) and not de_contado:
         c.rect(m, y - 8 * mm, ancho - 2 * m, 8 * mm)
-        if d.servicio_desde or d.servicio_hasta or d.vto_pago:   # en un duplicado rearmado desde ARCA estas fechas pueden no estar
+        if d.servicio_desde or d.servicio_hasta or d.vto_pago:
             c.setFont("Helvetica-Bold", 8.5)
             c.drawString(
                 m + 4 * mm,
