@@ -99,18 +99,39 @@
   .pv-nombre { font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:3px 9px; border-radius:99px; background:var(--acc); color:var(--card); }
   .pv-porque { margin-top:4px; font-size:13px; color:var(--mut); }
   .previa-rotulo { font-size:12px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--warn); margin-bottom:4px; scroll-margin-top:96px; }
-  .previa { margin:12px 0; padding:14px; border:1px solid var(--line2); border-radius:14px; }
-  .previa-cab { display:flex; align-items:center; gap:12px; margin-bottom:6px; }
-  .previa-cab .letra { display:grid; place-items:center; width:44px; height:44px; border:2px solid currentColor; border-radius:8px; font-size:26px; font-weight:800; }
-  .bloque { border-top:1px solid var(--line2); padding:10px 0; }
-  .bloque-t { font-size:12px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--acc); margin-bottom:4px; }
-  .dato { display:flex; justify-content:space-between; gap:14px; padding:3px 0; font-size:14px; }
-  .dato span { color:var(--mut); }
-  .dato b { font-weight:600; text-align:right; min-width:0; overflow-wrap:anywhere; }
-  .previa-total { display:flex; justify-content:space-between; align-items:center; border-top:2px solid var(--line2); padding-top:10px; font-weight:800; }
-  .previa-total b { font-size:22px; }
+  /* La vista previa es una hoja: papel blanco también en modo oscuro, para leerla como la factura que va a salir. */
+  .previa { --ink:#111A16; --mut:#5A635D; --line:#D5D8D1; --line2:#E6E8E2; --acc:#0E6B63; --card:#FFFFFF; --bg:#F1F3EE; --btn:#16201C; --btn-t:#FFFFFF;
+    color-scheme:light; color:var(--ink); background:var(--card); margin:14px 0; border-radius:16px; overflow:hidden; box-shadow:0 14px 34px -16px rgba(0,0,0,.55); border:1px solid var(--line); }
+  .previa button { background:var(--card); border-color:var(--line); }
+  .previa button.main { background:var(--btn); border-color:var(--btn); color:var(--btn-t); }
+  .previa-cab { display:flex; align-items:center; gap:12px; padding:16px; border-bottom:3px solid var(--ink); }
+  .previa-cab .letra { display:grid; place-items:center; width:50px; height:50px; flex:none; border:2.5px solid var(--ink); border-radius:8px; font-size:30px; font-weight:800; }
+  .previa-cab .tit b { display:block; font-size:20px; letter-spacing:.04em; line-height:1.15; }
+  .previa-cab .tit span { font-size:12px; color:var(--mut); }
+  .previa-cab .fecha { margin-left:auto; text-align:right; }
+  .previa-cab .fecha span { display:block; font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); }
+  .previa-cab .fecha b { font-size:17px; font-weight:800; }
+  .previa-prueba { background:#FFEFC7; color:#6B4700; font-size:12.5px; font-weight:700; text-align:center; padding:6px 12px; }
+  .bloque { padding:14px 16px; border-top:1px solid var(--line); }
+  .bloque-t { font-size:11.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:var(--acc); margin-bottom:8px; }
+  .bloque.cliente { background:#E7F3F0; border-left:5px solid var(--acc); }
+  .cliente-nombre { font-size:21px; font-weight:800; line-height:1.2; margin-bottom:8px; overflow-wrap:anywhere; }
+  .fichas { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px 14px; }
+  .ficha-dato span { display:block; font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--mut); }
+  .ficha-dato b { display:block; font-size:15px; font-weight:700; overflow-wrap:anywhere; }
+  .ficha-dato.ancho { grid-column:1 / -1; }
+  .renglon { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .renglon > div { min-width:0; }
+  .renglon-desc { font-size:17px; font-weight:700; overflow-wrap:anywhere; }
+  .renglon-calc { font-size:13.5px; color:var(--mut); }
+  .renglon-monto { font-size:17px; font-weight:800; white-space:nowrap; }
+  .previa-total { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; padding:16px; background:var(--acc); color:#fff; }
+  .previa-total span { font-size:13px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; }
+  .previa-total b { font-size:30px; font-weight:800; margin-left:auto; }
+  .bloque .previa-total { border-radius:12px; margin-top:12px; padding:12px; }
+  .bloque .previa-total b { font-size:22px; }
   .acciones-previa { flex-wrap:wrap; }
-  .renglon + .renglon, .renglon-ed + .renglon-ed { border-top:1px dashed var(--line2); margin-top:8px; padding-top:8px; }
+  .renglon + .renglon, .renglon-ed + .renglon-ed { border-top:1px dashed var(--line); margin-top:10px; padding-top:10px; }
   .renglon-ed input { width:100%; min-width:0; }
   .renglon-ed label { margin-top:8px; }
   .renglon-ed .quitar, .editar-detalle { margin-top:8px; }
@@ -680,20 +701,24 @@ function pedirConfirmacion(d) {
 
 function vistaPrevia(d, detalleNodo) {
   const v = d.vista, e = v.emisor, c = v.cliente;
-  const dato = (etiqueta, valor) => el('div', { class:'dato' }, el('span', {}, etiqueta), el('b', {}, valor || '—'));
+  const dato = (etiqueta, valor, ancho) => el('div', { class:'ficha-dato' + (ancho ? ' ancho' : '') }, el('span', {}, etiqueta), el('b', {}, valor || '—'));
   const bloque = (titulo, ...filas) => el('div', { class:'bloque' }, el('div', { class:'bloque-t' }, titulo), ...filas);
+  const cliente = bloque('Cliente · apellido y nombre / razón social', el('div', { class:'cliente-nombre' }, c.nombre),
+    el('div', { class:'fichas' }, dato(c.doc_tipo, c.doc), dato('Condición frente al IVA', c.condicion), dato('Condición de venta', v.condicion_venta), dato('Domicilio', c.domicilio, true)));
+  cliente.classList.add('cliente');
   return el('div', { class:'previa' },
-    el('div', { class:'previa-cab' }, el('span', { class:'letra' }, 'C'), el('div', {}, el('b', {}, 'FACTURA'), el('div', { class:'mut' }, 'COD. 011'))),
-    v.homologacion ? el('div', { class:'aviso amarillo' }, 'Homologación: es de prueba, sin validez fiscal.') : '',
-    bloque('Comprobante', dato('Punto de venta', String(d.punto_venta).padStart(5, '0')), dato('Número', 'lo asigna ARCA al emitir'), dato('Fecha de emisión', fecha(v.fecha)),
-      v.periodo ? dato('Período facturado', `${fecha(v.periodo.desde)} al ${fecha(v.periodo.hasta)}`) : '',
-      v.periodo ? dato('Vto. para el pago', fecha(v.fecha)) : ''),
-    bloque('Emisor', dato('Razón social', e.nombre), dato('CUIT', e.cuit), dato('Domicilio comercial', e.domicilio), dato('Condición frente al IVA', e.condicion),
-      dato('Ingresos Brutos', e.iibb), dato('Inicio de actividades', e.inicio)),
-    bloque('Cliente', dato('Apellido y nombre / Razón social', c.nombre), dato(c.doc_tipo, c.doc), dato('Condición frente al IVA', c.condicion),
-      dato('Domicilio', c.domicilio), dato('Condición de venta', v.condicion_venta)),
+    el('div', { class:'previa-cab' }, el('span', { class:'letra' }, 'C'),
+      el('div', { class:'tit' }, el('b', {}, 'FACTURA'), el('span', {}, 'COD. 011')),
+      el('div', { class:'fecha' }, el('span', {}, 'Fecha de emisión'), el('b', {}, fecha(v.fecha)))),
+    v.homologacion ? el('div', { class:'previa-prueba' }, 'HOMOLOGACIÓN · es de prueba, sin validez fiscal') : '',
+    cliente,
     detalleNodo,
-    el('div', { class:'previa-total' }, el('span', {}, 'Importe total'), el('b', { class:'num' }, money(v.total))));
+    el('div', { class:'previa-total' }, el('span', {}, 'Importe total'), el('b', { class:'num' }, money(v.total))),
+    bloque('Comprobante', el('div', { class:'fichas' }, dato('Punto de venta', String(d.punto_venta).padStart(5, '0')), dato('Número', 'lo asigna ARCA al emitir'),
+      v.periodo ? dato('Período facturado', `${fecha(v.periodo.desde)} al ${fecha(v.periodo.hasta)}`, true) : '',
+      v.periodo ? dato('Vto. para el pago', fecha(v.fecha)) : '')),
+    bloque('Emisor', el('div', { class:'fichas' }, dato('Razón social', e.nombre, true), dato('CUIT', e.cuit), dato('Condición frente al IVA', e.condicion),
+      dato('Ingresos Brutos', e.iibb), dato('Inicio de actividades', e.inicio), dato('Domicilio comercial', e.domicilio, true))));
 }
 
 // El detalle de la vista previa: se ve como en la factura y se puede editar, sumando renglones con cantidad y precio.
@@ -701,12 +726,12 @@ function editorDetalle(d, alEditar) {
   const caja = el('div', { class:'bloque' });
   const coma = (n) => String(n).replace(/\.00$/, '').replace('.', ',');
   const numero = (t) => { t = t.replace(/[$\s]/g, ''); if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); return Number(t) || 0; };
-  const dato = (etiqueta, valor) => el('div', { class:'dato' }, el('span', {}, etiqueta), el('b', {}, valor));
   function ver() {
     caja.replaceChildren(el('div', { class:'bloque-t' }, 'Detalle'),
-      ...d.vista.renglones.map((r, i) => el('div', { class:'renglon' },
-        dato('Producto / Servicio', r.descripcion), dato('Cantidad', new Intl.NumberFormat('es-AR', { minimumFractionDigits:2 }).format(r.cantidad)),
-        dato('Precio unitario', money(r.precio)), dato('Subtotal', money(r.subtotal)))),
+      ...d.vista.renglones.map(r => el('div', { class:'renglon' },
+        el('div', {}, el('div', { class:'renglon-desc' }, r.descripcion),
+          el('div', { class:'renglon-calc' }, `${new Intl.NumberFormat('es-AR', { minimumFractionDigits:2 }).format(r.cantidad)} × ${money(r.precio)}`)),
+        el('div', { class:'renglon-monto' }, money(r.subtotal)))),
       el('button', { type:'button', class:'editar-detalle', onclick:editar }, '✎ Editar detalle o agregar otro'));
   }
   function editar() {
