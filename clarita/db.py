@@ -120,7 +120,9 @@ CREATE TABLE IF NOT EXISTS agenda (
     proxima TEXT NOT NULL,
     posponida_hasta TEXT,
     ultima TEXT,
-    activa INTEGER NOT NULL DEFAULT 1
+    activa INTEGER NOT NULL DEFAULT 1,
+    ajuste_meses INTEGER,
+    precio_desde TEXT
 );
 CREATE TABLE IF NOT EXISTS ajustes_facturacion (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -266,7 +268,9 @@ CREATE TABLE IF NOT EXISTS agenda (
     proxima TEXT NOT NULL,
     posponida_hasta TEXT,
     ultima TEXT,
-    activa INTEGER NOT NULL DEFAULT 1
+    activa INTEGER NOT NULL DEFAULT 1,
+    ajuste_meses INTEGER,
+    precio_desde TEXT
 );
 ALTER TABLE agenda ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS ajustes_facturacion (
@@ -390,6 +394,8 @@ class DB:
     def _migrar(self) -> None:
         """Agrega columnas nuevas a bases creadas con versiones anteriores."""
         if self.pg:
+            self._ejecutar("ALTER TABLE agenda ADD COLUMN IF NOT EXISTS ajuste_meses INTEGER")
+            self._ejecutar("ALTER TABLE agenda ADD COLUMN IF NOT EXISTS precio_desde TEXT")
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS punto_venta INTEGER")
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS agenda_id INTEGER")
             self._ejecutar("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS renglones TEXT")
@@ -402,6 +408,11 @@ class DB:
             self._ejecutar("ALTER TABLE sesiones ADD COLUMN IF NOT EXISTS nombre TEXT")
             self._ejecutar("ALTER TABLE facturas ADD COLUMN IF NOT EXISTS origen TEXT NOT NULL DEFAULT 'clarita'")
         else:
+            acols = [f["name"] for f in self.con.execute("PRAGMA table_info(agenda)")]
+            if "ajuste_meses" not in acols:
+                self.con.execute("ALTER TABLE agenda ADD COLUMN ajuste_meses INTEGER")
+            if "precio_desde" not in acols:
+                self.con.execute("ALTER TABLE agenda ADD COLUMN precio_desde TEXT")
             cols = [f["name"] for f in self.con.execute("PRAGMA table_info(pedidos)")]
             if "punto_venta" not in cols:
                 self.con.execute("ALTER TABLE pedidos ADD COLUMN punto_venta INTEGER")
@@ -787,15 +798,16 @@ class DB:
             raise LookupError(f"No existe el vencimiento #{agenda_id}.")
         return fila
 
-    def agregar_agenda(self, cliente_id, importe, detalle, punto_venta, frecuencia, proxima: str, emisor_id: int = 1) -> int:
+    def agregar_agenda(self, cliente_id, importe, detalle, punto_venta, frecuencia, proxima: str, emisor_id: int = 1,
+                       ajuste_meses: int | None = None, precio_desde: str | None = None) -> int:
         return self._insertar(
-            "INSERT INTO agenda (emisor_id, cliente_id, importe, detalle, punto_venta, frecuencia, proxima) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (emisor_id, cliente_id, float(importe), detalle, punto_venta, frecuencia, proxima),
+            "INSERT INTO agenda (emisor_id, cliente_id, importe, detalle, punto_venta, frecuencia, proxima, ajuste_meses, precio_desde) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (emisor_id, cliente_id, float(importe), detalle, punto_venta, frecuencia, proxima, ajuste_meses, precio_desde),
         )
 
     def actualizar_agenda(self, agenda_id: int, **campos) -> None:
-        permitidos = {"cliente_id", "importe", "detalle", "punto_venta", "frecuencia", "proxima", "posponida_hasta", "ultima", "activa"}
+        permitidos = {"cliente_id", "importe", "detalle", "punto_venta", "frecuencia", "proxima", "posponida_hasta", "ultima", "activa", "ajuste_meses", "precio_desde"}
         if not campos.keys() <= permitidos:
             raise ValueError("Campo de agenda desconocido.")
         sets = ", ".join(f"{k} = ?" for k in campos)
@@ -1001,7 +1013,7 @@ class DB:
     def facturas_entre(self, desde: str, hasta: str, ambiente: str, cliente_ids: list[int] | None = None) -> list:
         """Cada comprobante entre dos fechas (inclusive), del más nuevo al más viejo: el detalle del resumen."""
         sql = (
-            "SELECT f.id, f.fecha, f.punto_venta, f.tipo_cbte, f.numero, f.importe, f.descripcion, f.origen, c.nombre AS cliente "
+            "SELECT f.id, f.cliente_id, f.fecha, f.punto_venta, f.tipo_cbte, f.numero, f.importe, f.descripcion, f.origen, c.nombre AS cliente "
             "FROM facturas f JOIN clientes c ON c.id = f.cliente_id WHERE f.ambiente = ? AND f.fecha >= ? AND f.fecha <= ?"
         )
         params: list = [ambiente, desde, hasta]

@@ -9,6 +9,8 @@ Corre solo en tu computadora (127.0.0.1), no se ve desde la red. Aun así se pro
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import re
 import secrets
 import threading
@@ -23,7 +25,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 
 from clarita.auth import AuthError
 from clarita.ficha import FichaError
-from clarita import agenda, avisos, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
+from clarita import agenda, avisos, conector as conector_mcp, emergencia, ficha, ia, leer_factura, monotributo, panico, pedidos, reimpresion, reloj, sincronizador, tablas
 from clarita.facturador import parsear_monto
 from clarita.interprete import interpretar
 from clarita import renglones as detalle_renglones
@@ -158,7 +160,8 @@ RUTAS_ABIERTAS = {"/", "/apple-touch-icon.png", "/emergencia", "/api/emergencia/
                   "/api/auth/totp/alta", "/api/auth/totp/confirmar", "/api/auth/totp/login"}
 
 
-def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: str = "", cron_secreto: str = "") -> Flask:
+def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: str = "", cron_secreto: str = "",
+              conector: bool = False) -> Flask:
     """`acceso` (passkeys) activa el modo publicado: sin sesión no se ve ni se hace nada."""
     app = Flask(__name__)
     token = secrets.token_urlsafe(32)
@@ -182,6 +185,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             return jsonify(error="La base de datos no responde. Probá de nuevo en unos segundos."), 503
         if nube and request.path in ("/api/cron/agenda", "/api/cron/avisos"):
             return  # tiene su propia clave (CRON_SECRET)
+        if nube and conector and request.path in conector_mcp.RUTAS_SIN_SESION:
+            return  # OAuth y token propios (ver conector.py)
         if nube and request.path not in RUTAS_ABIERTAS:
             if not acceso.sesion_valida(cookie()):
                 return jsonify(error="auth"), 401
@@ -375,6 +380,13 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             return jsonify(enviado=r["mail"]["enviado"], cantidad=r["mail"]["cantidad"], nuevos=r["nuevos"],
                            mail=r["mail"], sync={k: sync.get(k) for k in ("importadas", "pendientes", "errores", "error")})
 
+    if nube and conector:
+        conector_mcp.registrar(app, cfg, db, origen)
+    else:
+        @app.get("/api/conector")
+        def conector_apagado():
+            return jsonify(disponible=False)
+
     def ejecutar_panico(motivo: str) -> dict:
         res = panico.activar(cfg, db, kms, motivo=motivo)
         if nube:  # además: nadie sigue adentro y hay que volver a registrar un dispositivo
@@ -563,6 +575,8 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
     def _agenda_json():
         hoy = reloj.hoy()
         todas = agenda.listar(db, hoy)
+        for x in todas:
+            x["inmobiliario"] = agenda.es_inmobiliario(db, db.agenda_item(x["id"]), cfg.ambiente)
         return {
             "hoy": hoy.isoformat(),
             "vencidas": [x for x in todas if x["estado"] == "vencida" and not x["cliente_bloqueado"]],   # a un cliente bloqueado no se le propone facturar
@@ -586,12 +600,50 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
             raise ValueError(f"El punto de venta {pv} no está en tu ficha para {cfg.ambiente}.")
         campos = dict(cliente_id=v["cliente_id"], importe=float(v["importe"]), detalle=v["detalle"], punto_venta=pv,
                       frecuencia=v["frecuencia"], proxima=v["proxima"].isoformat())
-        if d.get("id"):
-            db.agenda_item(int(d["id"]))
-            db.actualizar_agenda(int(d["id"]), **campos, posponida_hasta=None, activa=1)
+        anterior = db.agenda_item(int(d["id"])) if d.get("id") else None
+        cada = d.get("ajuste_meses")
+        if cada in (None, ""):   # sin elegir: se conserva lo que había
+            cada = anterior["ajuste_meses"] if anterior else None
         else:
-            db.agregar_agenda(v["cliente_id"], v["importe"], v["detalle"], pv, v["frecuencia"], campos["proxima"])
+            cada = int(cada)
+            if not 0 <= cada <= agenda.MAX_AJUSTE_MESES:
+                raise ValueError(f"El ajuste por IPC va de 1 a {agenda.MAX_AJUSTE_MESES} meses (0 = no ajustar).")
+        # El precio «rige desde» hoy cuando cambia el importe; si no cambia, se conserva (o lo que indiques).
+        cambio = anterior is None or Decimal(str(anterior["importe"])) != v["importe"]
+        previo = "" if anterior is None else str(anterior["precio_desde"] or "")
+        desde = str(d.get("precio_desde") or "")[:7]
+        if desde and desde != previo[:7]:
+            try:
+                desde = date.fromisoformat(desde + "-01")
+            except ValueError as exc:
+                raise ValueError("Elegí el mes desde el que rige el precio.") from exc
+            if desde > reloj.hoy():
+                raise ValueError("El precio no puede regir desde un mes que todavía no llegó.")
+            desde = desde.isoformat()
+        else:
+            desde = reloj.hoy().isoformat() if cambio or not previo else previo
+        campos.update(ajuste_meses=cada, precio_desde=desde)
+        if anterior is not None:
+            db.actualizar_agenda(anterior["id"], **campos, posponida_hasta=None, activa=1)
+        else:
+            db.agregar_agenda(v["cliente_id"], v["importe"], v["detalle"], pv, v["frecuencia"], campos["proxima"],
+                              ajuste_meses=cada, precio_desde=desde)
         db.auditar("agenda_guardada", f"cliente {v['cliente_id']} {v['importe']} {v['frecuencia']}")
+        return _agenda_json()
+
+    @app.post("/api/agenda/aplicar-ipc")
+    @api
+    def agenda_aplicar_ipc():
+        """Guarda el precio propuesto. Se recalcula acá y tiene que coincidir con el que viste."""
+        d = request.json or {}
+        item = db.agenda_item(int(d.get("id", 0)))
+        a = agenda.ajuste_pendiente(db, item, reloj.hoy())
+        if not a or "error" in a:
+            raise ValueError("No hay una actualización para aplicar.")
+        if str(d.get("nuevo")) != a["nuevo"]:
+            raise ValueError("El valor propuesto cambió. Revisalo de nuevo.")
+        db.actualizar_agenda(item["id"], importe=float(a["nuevo"]), precio_desde=f"{a['objetivo']}-01")
+        db.auditar("ipc_aplicado", f"vencimiento {item['id']}: {a['actual']} -> {a['nuevo']} ({a['porcentaje']}%)")
         return _agenda_json()
 
     @app.post("/api/agenda/borrar")
@@ -967,6 +1019,28 @@ def crear_app(cfg, db, fact, puerto: int = 8765, kms=None, acceso=None, origen: 
         except (KeyError, ValueError) as exc:
             raise ValueError("Elegí las fechas desde y hasta.") from exc
         return _resumen_json(db, cfg, desde, hasta, (d.get("cliente") or "").strip() or None, d.get("cliente_ids") or None)
+
+    @app.get("/api/resumen.csv")
+    def resumen_csv():
+        try:
+            desde, hasta = date.fromisoformat(request.args["desde"]), date.fromisoformat(request.args["hasta"])
+        except (KeyError, ValueError):
+            return Response("Elegí las fechas desde y hasta.", status=400, mimetype="text/plain; charset=utf-8")
+
+        def celda(v):   # que una planilla no tome un nombre o un detalle como fórmula
+            t = str(v or "")
+            return "'" + t if t.startswith(("=", "+", "-", "@", "\t", "\r")) else t
+
+        salida = io.StringIO()
+        w = csv.writer(salida, delimiter=";")
+        w.writerow(["Fecha", "Tipo", "Número", "Cliente", "Detalle", "Importe"])
+        for f in reversed(db.facturas_entre(desde.isoformat(), hasta.isoformat(), cfg.ambiente)):
+            w.writerow([str(f["fecha"]), sincronizador.NOMBRE_TIPO.get(f["tipo_cbte"], f["tipo_cbte"]),
+                        f"{f['punto_venta']:05d}-{f['numero']:08d}", celda(f["cliente"]), celda(f["descripcion"]),
+                        f"{Decimal(str(f['importe'])):.2f}".replace(".", ",")])
+        resp = Response("\ufeff" + salida.getvalue(), mimetype="text/csv; charset=utf-8")
+        resp.headers["Content-Disposition"] = f'attachment; filename="facturas_{desde}_{hasta}.csv"'
+        return resp
 
     return app
 

@@ -6,13 +6,19 @@ la bandeja dentro de la app (siempre) y un mail con el resumen de lo nuevo (si e
 """
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 
-from clarita import agenda, ficha, monotributo, reloj
+from cryptography import x509
+
+from clarita import agenda, ficha, ipc, monotributo, reloj, sincronizador
 
 UMBRALES_TOPE = (0.70, 0.85, 0.95, 1.00)
 DIA_CUOTA = 20          # la cuota del Monotributo vence cerca del 20: el aviso lo dice así y manda a confirmarlo
+MESES_HABITUAL = 3             # facturarle 3 meses seguidos lo vuelve un cliente habitual
+MESES_PRECIO_VIEJO = 6
+DIAS_CERTIFICADO = (30, 7, 0)  # cuántos días antes se avisa que vence el certificado de ARCA
 DIAS_REINTENTO_MAIL = 3  # un mail que falló se vuelve a intentar unos días; después queda solo en la bandeja
 ACCIONES = ("agenda", "limites", "ficha", "resumen", None)
 
@@ -132,12 +138,164 @@ def _semana(cfg, db, hoy: date) -> list[dict]:
              "texto": f"Del {desde:%d/%m} al {hasta:%d/%m}. {top}."}]
 
 
+def _mes_texto(m: str) -> str:
+    return f"{monotributo.MESES_ES[int(m[5:7]) - 1]} {m[:4]}"
+
+
+def _precios(cfg, db, hoy: date) -> list[dict]:
+    """Actualización por IPC de lo que la tiene; y para el resto, los importes que hace mucho que no cambian."""
+    out, serie = [], None
+    for item in db.agenda():
+        if not item["activa"]:
+            continue
+        cliente = db.cliente(item["cliente_id"])
+        if cliente.bloqueado:
+            continue
+        base = f"{item['id']}:{str(item['precio_desde'] or '')[:7]}"
+        inmobiliario = agenda.es_inmobiliario(db, item, cfg.ambiente)
+        if item["ajuste_meses"]:
+            if serie is None and item["precio_desde"] and ipc.mes(hoy + timedelta(days=7)) >= ipc.sumar(
+                    ipc.mes(item["precio_desde"]), item["ajuste_meses"]):
+                serie = ipc.indices(db)
+            a = agenda.ajuste_pendiente(db, item, hoy, serie)
+            if not a:
+                continue
+            if "error" in a:
+                out.append({"clave": f"ipc:sindato:{base}", "tipo": "ipc", "nivel": "amarillo", "accion": "agenda",
+                            "titulo": f"Toca actualizar el precio de {cliente.nombre}",
+                            "texto": f"Ya pasaron {item['ajuste_meses']} meses, pero {a['error'][0].lower()}{a['error'][1:]} "
+                                     "Revisá el índice en indec.gob.ar."})
+                continue
+            out.append({"clave": f"ipc:{base}", "tipo": "ipc", "nivel": "amarillo", "accion": "agenda",
+                        "titulo": f"Toca actualizar el precio de {cliente.nombre}",
+                        "texto": f"IPC acumulado de {_mes_texto(a['desde_mes'])} a {_mes_texto(a['hasta_mes'])}: "
+                                 f"{a['porcentaje'].replace('.', ',')}%. De {_pesos(a['actual'])} pasaría a {_pesos(a['nuevo'])}. "
+                                 "Aplicalo desde la Agenda si estás de acuerdo."})
+        elif item["ajuste_meses"] is None and inmobiliario:
+            out.append({"clave": f"ipc:configurar:{item['id']}", "tipo": "ipc", "nivel": "info", "accion": "agenda",
+                        "titulo": f"¿Cada cuánto actualizo el precio de {cliente.nombre}?",
+                        "texto": "Editá el vencimiento en la Agenda y elegí cada cuántos meses ajustar por IPC y desde cuándo "
+                                 "rige el precio actual (o «No ajustar»)."})
+        elif item["ajuste_meses"] is None and item["precio_desde"] and \
+                ipc.distancia(ipc.mes(item["precio_desde"]), ipc.mes(hoy)) >= MESES_PRECIO_VIEJO:
+            out.append({"clave": f"precio:{base}", "tipo": "precio", "nivel": "info", "accion": "agenda",
+                        "titulo": f"El precio de {cliente.nombre} no cambia hace {MESES_PRECIO_VIEJO} meses",
+                        "texto": f"Sigue en {_pesos(item['importe'])} desde {_mes_texto(ipc.mes(item['precio_desde']))}. "
+                                 "Si corresponde, actualizalo en la Agenda."})
+    return out
+
+
+def _sin_facturar(cfg, db, hoy: date) -> list[dict]:
+    """Clientes habituales (3 meses seguidos) a los que este mes todavía no se les facturó y ya es su fecha."""
+    este = ipc.mes(hoy)
+    previos = [ipc.sumar(este, -i) for i in range(1, MESES_HABITUAL + 1)]
+    historia: dict[int, dict] = {}
+    for f in db.facturas_entre(f"{previos[-1]}-01", hoy.isoformat(), cfg.ambiente):
+        if f["tipo_cbte"] == 11:
+            historia.setdefault(f["cliente_id"], {}).setdefault(ipc.mes(f["fecha"]), []).append(int(str(f["fecha"])[8:10]))
+    en_agenda = {i["cliente_id"] for i in db.agenda() if i["activa"]}   # a esos ya los avisa la Agenda
+    out = []
+    for cid, meses in historia.items():
+        if cid in en_agenda or este in meses or not all(m in meses for m in previos):
+            continue
+        cliente = db.cliente(cid)
+        if cliente.bloqueado or cliente.doc_tipo == 99:
+            continue
+        dias = sorted(min(meses[m]) for m in previos)
+        if hoy.day < min(dias[len(dias) // 2], 25):
+            continue
+        out.append({"clave": f"sinfacturar:{cid}:{este}", "tipo": "sinfacturar", "nivel": "amarillo", "accion": "agenda",
+                    "titulo": f"Todavía no le facturaste a {cliente.nombre} este mes",
+                    "texto": f"Le venís facturando todos los meses, cerca del día {dias[len(dias) // 2]}. "
+                             "Si se repite, podés agregarlo a la Agenda."})
+    return out
+
+
+def _proyeccion(cfg, db, hoy: date) -> list[dict]:
+    """A este ritmo (promedio de los últimos 3 meses), ¿se pasa el tope antes de que cierre el período?"""
+    ficha.sembrar(cfg, db)
+    sit, _ = monotributo.situacion_actual(db, hoy)
+    if not sit.get("tope") or sit["porcentaje"] >= UMBRALES_TOPE[0]:
+        return []   # desde el 70 % ya avisa el tope
+    este = ipc.mes(hoy)
+    previos = [ipc.sumar(este, -i) for i in (1, 2, 3)]
+    fin_previo = hoy.replace(day=1) - timedelta(days=1)
+    movimientos = db.facturado_entre(f"{previos[-1]}-01", fin_previo.isoformat(), "produccion")
+    movimientos += [(f"{a['mes']}-01", a["importe"]) for a in db.ajustes() if a["mes"] in previos]
+    if len({ipc.mes(f) for f, _ in movimientos}) < 2:
+        return []   # con un solo mes no hay ritmo que medir
+    ritmo = sum(Decimal(str(i)) for _, i in movimientos) / 3
+    if ritmo <= 0:
+        return []
+    resto = Decimal(sit["tope"]) - Decimal(sit["total_12m"])
+    cruza = ipc.sumar(este, int(resto // ritmo))
+    if cruza > ipc.mes(sit["periodo_hasta"]):
+        return []
+    return [{"clave": f"proyeccion:{sit['periodo_desde']}:{sit['categoria']}", "tipo": "proyeccion", "nivel": "amarillo",
+             "accion": "limites", "titulo": f"A este ritmo pasás el tope de la categoría {sit['categoria']}",
+             "texto": f"Venís facturando {_pesos(ritmo)} por mes. Así superarías {_pesos(sit['tope'])} en {_mes_texto(cruza)}."}]
+
+
+def _certificado(cfg, hoy: date) -> list[dict]:
+    pem = os.environ.get("CLARITA_ARCA_CERT_PEM", "").replace("\\n", "\n").encode()
+    if not pem:
+        if not cfg.certificado.is_file():
+            return []
+        pem = cfg.certificado.read_bytes()
+    vence = x509.load_pem_x509_certificate(pem).not_valid_after_utc.date()
+    faltan = (vence - hoy).days
+    cruzados = [d for d in DIAS_CERTIFICADO if faltan <= d]
+    if not cruzados:
+        return []
+    titulo = "El certificado de ARCA venció" if faltan < 0 else f"El certificado de ARCA vence en {faltan} días"
+    return [{"clave": f"certificado:{vence.isoformat()}:{cruzados[-1]}", "tipo": "certificado", "nivel": "rojo", "accion": None,
+             "titulo": titulo,
+             "texto": f"Fecha de vencimiento: {vence:%d/%m/%Y}. Sin un certificado vigente no se puede facturar: "
+                      "generá uno nuevo en ARCA (ver README)."}]
+
+
+def _precierre(cfg, db, hoy: date) -> list[dict]:
+    """Los primeros días del mes: el mes anterior cerrado, listo para el contador."""
+    if hoy.day > 5:
+        return []
+    hasta = hoy.replace(day=1) - timedelta(days=1)
+    desde = hasta.replace(day=1)
+    r = db.resumen(desde.isoformat(), hasta.isoformat(), cfg.ambiente)
+    if not r["cantidad"]:
+        return []
+    return [{"clave": f"cierre:{ipc.mes(desde)}", "tipo": "resumen", "nivel": "info", "accion": "resumen",
+             "titulo": f"Cierre de {_mes_texto(ipc.mes(desde))}: {_pesos(r['total'])}",
+             "texto": f"{r['cantidad']} comprobante{'s' if r['cantidad'] != 1 else ''} del {desde:%d/%m} al {hasta:%d/%m}. "
+                      "Para tu contador: en Resumen elegí esas fechas y tocá «Descargar CSV»."}]
+
+
+def _fallas(db, hoy: date) -> list[dict]:
+    """Lo que falló sin que nadie lo vea: la sincronización con ARCA y los PDF que no salieron por mail."""
+    desde = (hoy - timedelta(days=DIAS_REINTENTO_MAIL)).isoformat()
+    recientes = [a for a in db.auditoria(100) if str(a["cuando"])[:10] >= desde]
+    out = [{"clave": f"mail:{a['id']}", "tipo": "falla", "nivel": "amarillo", "accion": "resumen",
+            "titulo": "Un PDF no salió por mail",
+            "texto": f"{a['detalle']}. La factura está emitida: descargá el PDF y mandalo vos."}
+           for a in recientes if a["evento"] == "mail_error"]
+    estado = sincronizador.estado(db)
+    errores = list(estado["errores"]) if str(estado["ultima"] or "")[:10] >= desde else []
+    errores += [a["detalle"] for a in recientes if a["evento"] == "sync_error"]
+    if errores:
+        lunes = hoy - timedelta(days=hoy.weekday())   # como mucho un aviso por semana
+        out.append({"clave": f"sync:{lunes.isoformat()}", "tipo": "falla", "nivel": "rojo", "accion": "limites",
+                    "titulo": "No pude sincronizar con ARCA",
+                    "texto": f"{str(errores[0])[:200]}. Los totales y topes pueden estar incompletos."})
+    return out
+
+
 def generar(cfg, db, hoy: date | None = None) -> list[dict]:
     """Crea los avisos que correspondan hoy y todavía no existan. Devuelve solo los nuevos."""
     hoy = hoy or reloj.hoy()
     nuevos = []
     for fuente in (lambda: _agenda(db, hoy), lambda: _topes(cfg, db, hoy), lambda: _recategorizacion(cfg, db, hoy),
-                   lambda: _cuota(hoy), lambda: _escala(db, hoy), lambda: _semana(cfg, db, hoy)):
+                   lambda: _cuota(hoy), lambda: _escala(db, hoy), lambda: _semana(cfg, db, hoy),
+                   lambda: _precios(cfg, db, hoy), lambda: _sin_facturar(cfg, db, hoy), lambda: _proyeccion(cfg, db, hoy),
+                   lambda: _certificado(cfg, hoy), lambda: _precierre(cfg, db, hoy), lambda: _fallas(db, hoy)):
         try:
             candidatos = fuente()
         except Exception as exc:   # un aviso que falla no puede tirar abajo a los demás ni a la página

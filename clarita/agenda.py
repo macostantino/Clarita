@@ -9,6 +9,8 @@ import calendar
 from datetime import date, timedelta
 from decimal import Decimal
 
+from clarita import ipc
+
 FRECUENCIAS = {
     "unica": ("Una sola vez", 0),
     "mensual": ("Todos los meses", 1),
@@ -19,6 +21,8 @@ FRECUENCIAS = {
 }
 AVISO_PROXIMAS_DIAS = 7
 MAX_POSPONER_DIAS = 30
+MAX_AJUSTE_MESES = 24
+ACTIVIDADES_INMOBILIARIAS = "68"   # el código de actividad de ARCA de los servicios inmobiliarios empieza así
 
 
 class AgendaError(ValueError):
@@ -94,6 +98,28 @@ def estado(item, hoy: date) -> str:
     return "proxima" if (v - hoy).days <= AVISO_PROXIMAS_DIAS else "futura"
 
 
+def es_inmobiliario(db, item, ambiente: str) -> bool:
+    """¿Este vencimiento se factura con el servicio inmobiliario? Se mira el punto de venta que se va a usar."""
+    pvs = {p["numero"]: p for p in db.puntos_venta(ambiente)}
+    numero = item["punto_venta"] or db.cliente(item["cliente_id"]).punto_venta
+    pv = pvs.get(numero) or next((p for p in pvs.values() if p["predeterminado"]), None)
+    if pv is None:
+        return False
+    nombres = f"{pv['alias'] or ''} {pv['actividad_nombre'] or ''}".lower()
+    return "inmobil" in nombres or str(pv["actividad_codigo"] or "").startswith(ACTIVIDADES_INMOBILIARIAS)
+
+
+def ajuste_pendiente(db, item, hoy: date, serie=None) -> dict | None:
+    """La actualización por IPC que ya toca para este vencimiento, si la hay. `serie` permite no pedir el IPC dos veces."""
+    if not (item["activa"] and item["ajuste_meses"] and item["precio_desde"]):
+        return None
+    base = ipc.mes(item["precio_desde"])
+    if ipc.mes(hoy + timedelta(days=7)) < ipc.sumar(base, item["ajuste_meses"]):
+        return None   # todavía no toca: ni se consulta el índice
+    return ipc.propuesta(item["importe"], item["precio_desde"], item["ajuste_meses"], hoy,
+                         serie if serie is not None else ipc.indices(db))
+
+
 def como_json(db, item, hoy: date) -> dict:
     cliente = db.cliente(item["cliente_id"])
     v = vence_el(item)
@@ -112,6 +138,9 @@ def como_json(db, item, hoy: date) -> dict:
         "ultima": item["ultima"] or "",
         "estado": estado(item, hoy),
         "cliente_bloqueado": cliente.bloqueado,
+        "ajuste_meses": item["ajuste_meses"],
+        "precio_desde": str(item["precio_desde"] or "")[:7],
+        "ajuste": ajuste_pendiente(db, item, hoy),
     }
 
 

@@ -238,4 +238,5 @@ def desde_entorno(env=None, carpeta: str | Path = "/tmp/clarita") -> tuple[Confi
         "cron_secreto": env.get("CRON_SECRET", ""),
         "kms": kms if usa_kms else None,
         "secreto": env["CLARITA_SECRETO"],
+        "conector": env.get("CLARITA_CONECTOR", "").strip().lower() in ("true", "1", "si", "sí"),
     }
