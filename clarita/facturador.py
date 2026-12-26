@@ -66,7 +66,7 @@ class Facturador:
         if wsfe is None:
             sesion = requests.Session()
             wsaa = WSAA(cfg.ambiente, cfg.certificado, cfg.clave, cfg.carpeta_datos, sesion)
-            wsfe = WSFE(cfg.ambiente, emisor.cuit, wsaa, sesion)
+            wsfe = WSFE(cfg.ambiente, cfg.emisor.cuit, wsaa, sesion)
         self.wsfe = wsfe
 
     def facturar(

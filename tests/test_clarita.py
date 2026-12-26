@@ -2782,3 +2782,154 @@ def test_web_editar_el_detalle_y_agregar_renglones(web):
     pdf_ = c.get(f"/factura/{ok['factura_id']}.pdf", base_url="http://127.0.0.1:8765").data
     texto = PdfReader(io.BytesIO(pdf_)).pages[0].extract_text()
     assert "Expensas" in texto and "1500,50" in texto and "3001,00" in texto and "13001,00" in texto
+
+
+# --- ajuste por IPC ---
+def _serie(desde="2025-01", n=30, paso="1.02"):
+    from clarita import ipc
+
+    v, out = Decimal("100"), {}
+    for i in range(n):
+        out[ipc.sumar(desde, i)] = v
+        v *= Decimal(paso)
+    return out
+
+
+def test_ipc_propuesta_acumula_y_dice_los_meses():
+    from clarita import ipc
+
+    serie = {m: v for m, v in _serie().items() if m <= "2026-10"}
+    assert ipc.propuesta(100000, "2026-09-01", 3, date(2026, 11, 20), serie) is None          # todavía no toca
+    a = ipc.propuesta(100000, "2026-09-01", 3, date(2026, 12, 2), serie)                       # noviembre sin publicar
+    assert (a["desde_mes"], a["hasta_mes"], a["porcentaje"], a["nuevo"]) == ("2026-08", "2026-10", "6.1", "106121.00")
+    atrasado = ipc.propuesta(100000, "2026-05-01", 3, date(2026, 11, 2), serie)                # 6 meses corridos
+    assert (atrasado["desde_mes"], atrasado["porcentaje"]) == ("2026-05", "12.6")
+    assert "error" in ipc.propuesta(100000, "2026-09-01", 3, date(2027, 6, 1), serie)          # datos viejos: no se inventa
+
+
+def test_ipc_se_guarda_y_si_falla_usa_lo_ultimo():
+    from clarita import ipc
+
+    db, ahora = DB(":memory:"), datetime(2026, 12, 1, 9, 0)
+    assert ipc.indices(db, ahora, lambda: {"2026-10": "100"}) == {"2026-10": Decimal("100")}
+
+    def rota():
+        raise OSError("sin red")
+
+    assert ipc.indices(db, ahora + timedelta(days=1), rota) == {"2026-10": Decimal("100")}
+    assert db.auditoria()[0]["evento"] == "ipc_error"
+
+
+def test_web_agenda_ipc_avisa_aplica_y_reinicia_el_plazo(web, monkeypatch):
+    from clarita import avisos, ipc
+
+    c, post, f, *_ = web
+    hoy = reloj.hoy()
+    serie = {m: v for m, v in _serie("2020-01", 200).items() if m < ipc.mes(hoy)}
+    monkeypatch.setattr(ipc, "indices", lambda *a, **k: serie)
+    f.db.guardar_punto_venta(3, "homologacion", alias="inmobiliario", predeterminado=True)
+    cid = f.db.clientes()[0].id
+    datos = {"cliente_id": cid, "importe": "100000", "frecuencia": "mensual", "proxima": hoy.isoformat(), "ajuste_meses": "3",
+             "precio_desde": ipc.sumar(ipc.mes(hoy), -3)}
+    item = post("/api/agenda/guardar", datos).get_json()["todas"][0]
+    assert item["inmobiliario"] and item["ajuste"]["porcentaje"] == "6.1"
+    assert [a["tipo"] for a in avisos.generar(f.cfg, f.db, hoy)].count("ipc") == 1
+    assert post("/api/agenda/aplicar-ipc", {"id": item["id"], "nuevo": "1"}).status_code == 400
+    r = post("/api/agenda/aplicar-ipc", {"id": item["id"], "nuevo": item["ajuste"]["nuevo"]}).get_json()["todas"][0]
+    assert Decimal(r["importe"]) == Decimal(item["ajuste"]["nuevo"]) and r["ajuste"] is None and r["precio_desde"] == ipc.mes(hoy)
+
+
+def test_avisos_habitual_sin_facturar_cierre_y_fallas(pedidos_env):
+    from clarita import avisos
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    db = f.db
+    ficha.sembrar(cfg, db)
+    cid = db.clientes()[0].id
+    for n, fecha in enumerate(("2026-09-05", "2026-10-05", "2026-11-05"), 1):
+        db.registrar_factura(cliente_id=cid, ambiente=cfg.ambiente, fecha=fecha, punto_venta=3, tipo_cbte=11, numero=n,
+                             importe=1000.0, concepto=2, cae="1", cae_vto=fecha)
+    tipos = [a["clave"].split(":")[0] for a in avisos.generar(cfg, db, date(2026, 12, 2))]
+    assert "cierre" in tipos and "sinfacturar" not in tipos                     # todavía no es su día
+    assert "sinfacturar" in [a["clave"].split(":")[0] for a in avisos.generar(cfg, db, date(2026, 12, 8))]
+    db.auditar("mail_error", "factura 1: rechazado")
+    assert any(a["clave"].startswith("mail:") for a in avisos.generar(cfg, db, reloj.hoy()))
+
+
+def test_avisos_certificado_por_vencer(entorno):
+    from clarita import avisos
+
+    cfg = cargar(entorno / "config.ini")                                       # el de prueba vence en 30 días
+    a = avisos._certificado(cfg, reloj.hoy() + timedelta(days=25))
+    assert a[0]["tipo"] == "certificado" and a[0]["clave"].endswith(":7")
+
+
+def test_csv_del_periodo_no_deja_formulas(web):
+    c, post, f, *_ = web
+    cl = f.db.agregar_cliente("=HIPERVINCULO()", 99, 0, 5)
+    f.db.registrar_factura(cliente_id=cl.id, ambiente="homologacion", fecha="2026-11-03", punto_venta=3, tipo_cbte=11, numero=900,
+                           importe=1500.5, concepto=2, cae="1", cae_vto="2026-11-13")
+    t = c.get("/api/resumen.csv?desde=2026-11-01&hasta=2026-11-30", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+    assert "'=HIPERVINCULO()" in t and "1500,50" in t
+
+
+# --- conector de solo lectura ---
+def _conector(pedidos_env):
+    from clarita.auth import Acceso
+    from clarita.web import crear_app
+
+    pedidos, cfg, f, pedir, mails = pedidos_env
+    acceso = Acceso(f.db, "clarita.test", ORIGEN, clave_alta="k" * 20, secreto="s" * 40)
+    app = crear_app(cfg, f.db, f, acceso=acceso, origen=ORIGEN, conector=True)
+    return app.test_client(), acceso, f
+
+
+def test_conector_apagado_por_defecto(nube):
+    c = nube[0]
+    assert c.post("/mcp", json={}, base_url=ORIGEN).status_code == 401
+    assert c.get("/.well-known/oauth-authorization-server", base_url=ORIGEN).status_code == 401
+
+
+def test_conector_oauth_solo_lectura_y_revocacion(pedidos_env):
+    import hashlib
+
+    c, acceso, f = _conector(pedidos_env)
+    uri = "https://claude.ai/api/mcp/auth_callback"
+    r = c.post("/mcp", json={}, base_url=ORIGEN)
+    assert r.status_code == 401 and "resource_metadata" in r.headers["WWW-Authenticate"]
+    assert c.post("/oauth/register", json={"redirect_uris": ["https://malo.example/cb"]}, base_url=ORIGEN).status_code == 400
+    verificador = "v" * 50
+    reto = base64.urlsafe_b64encode(hashlib.sha256(verificador.encode()).digest()).rstrip(b"=").decode()
+    pedido = {"client_id": "claude", "redirect_uri": uri, "response_type": "code", "code_challenge_method": "S256",
+              "code_challenge": reto, "state": "xyz"}
+    web_post = lambda ruta, d: c.post(ruta, json=d, base_url=ORIGEN, headers={"X-Clarita": "1", "Origin": ORIGEN})  # noqa: E731
+    assert web_post("/api/conector/autorizar", pedido).status_code == 401      # sin sesión
+    _entrar(c, acceso)
+    assert web_post("/api/conector/autorizar", pedido).status_code == 400      # sin ventana abierta
+    web_post("/api/conector/abrir", {})
+    ir = urlparse(web_post("/api/conector/autorizar", pedido).get_json()["ir"])
+    codigo = parse_qs(ir.query)["code"][0]
+    canje = {"grant_type": "authorization_code", "client_id": "claude", "code": codigo, "redirect_uri": uri, "code_verifier": verificador}
+    tok = c.post("/oauth/token", data=canje, base_url=ORIGEN).get_json()
+    assert c.post("/oauth/token", data=canje, base_url=ORIGEN).status_code == 400   # el código sirve una vez
+
+    def rpc(metodo, params=None, token=tok["access_token"]):
+        return c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": metodo, "params": params or {}}, base_url=ORIGEN,
+                      headers={"Authorization": f"Bearer {token}"})
+
+    nombres = {t["name"] for t in rpc("tools/list").get_json()["result"]["tools"]}
+    assert nombres == {"resumen", "facturas_recientes", "agenda", "limites", "avisos"}
+    for n in nombres:
+        args = {"desde": "2026-01-01", "hasta": "2026-12-31"} if n == "resumen" else {}
+        assert rpc("tools/call", {"name": n, "arguments": args}).get_json()["result"]["isError"] is False
+    assert c.get("/api/facturas", base_url="https://otro.example", headers={"Authorization": f"Bearer {tok['access_token']}"}).status_code == 403
+    nuevo = c.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": "claude", "refresh_token": tok["refresh_token"]},
+                   base_url=ORIGEN).get_json()
+    assert nuevo["access_token"] != tok["access_token"]
+    web_post("/api/conector/revocar", {})
+    assert rpc("tools/list", token=nuevo["access_token"]).status_code == 401
+
+
+def test_facturador_local_arranca_sin_wsfe_dado(entorno):
+    cfg = cargar(entorno / "config.ini")
+    assert Facturador(cfg).wsfe is not None

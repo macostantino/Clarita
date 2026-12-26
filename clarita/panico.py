@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from clarita import mailer, reloj
+from clarita import conector, mailer, reloj
 
 PASOS_ARCA = [
     "Entrá a https://www.arca.gob.ar con tu clave fiscal.",
@@ -45,6 +45,12 @@ def activar(cfg, db, kms=None, motivo: str = "botón de pánico", enviar=None) -
         return f"{n} ticket(s) de ARCA borrados"
 
     paso("Borrar los tickets de acceso a ARCA guardados", borrar_tickets)
+
+    def cortar_conector():
+        return f"{conector.revocar(db)} permiso(s) borrados"
+
+    if db.sistema_get("conector:ventana") or conector.estado(db)["conectado"]:
+        paso("Cortar el conector con Claude", cortar_conector)
 
     def avisar():
         if not (cfg.email.habilitado and cfg.email.enviar_a):

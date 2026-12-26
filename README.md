@@ -80,6 +80,27 @@ se activa cuando escribís un código válido.
 - Más estricto que las passkeys: 5 errores por origen cada 15 minutos y 10 en total por hora, porque son solo 6 dígitos.
 - El botón de pánico borra también el secreto: para volver hay que usar la clave de alta.
 
+## Avisos y ajuste por IPC
+
+Además de la agenda, los topes, la recategorización, la cuota y el resumen semanal, Clarita avisa: precios a actualizar por IPC,
+clientes habituales sin facturar en el mes, proyección del tope, vencimiento del certificado de ARCA, importes sin cambios hace
+6 meses, el cierre del mes anterior (con CSV en Resumen) y fallas de sincronización o de envío.
+
+**Ajuste por IPC:** en cada vencimiento de la Agenda elegís cada cuántos meses se ajusta y desde cuándo rige el precio. Cuando toca,
+propone el valor nuevo con el IPC nacional del INDEC (datos.gob.ar) acumulado de los últimos N meses publicados, y dice cuáles usó.
+El precio solo cambia si tocás «Aplicar nuevo precio». Revisá que coincida con el índice y la fórmula de cada contrato.
+
+## Conector con Claude (Duet), de solo lectura
+
+Apagado por defecto. Para usarlo (solo en la versión publicada):
+
+1. En Vercel, agregá la variable `CLARITA_CONECTOR=true` y volvé a desplegar.
+2. En Clarita, **Mi ficha → Conectar con Claude → Permitir conexión** (dura 10 minutos).
+3. En Claude, agregá un conector personalizado con la dirección `https://tu-clarita/mcp` y autorizalo.
+
+Claude puede leer facturas, nombres de clientes, importes, agenda, topes y avisos. No puede emitir, editar ni ver códigos.
+Se corta con **Desconectar todo** o con el botón de pánico.
+
 ## Botón de pánico
 
 El botón rojo de la página (o `python -m clarita panico`) hace, en este orden y sin que un paso fallido frene a los demás:

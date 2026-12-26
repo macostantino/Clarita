@@ -440,6 +440,8 @@
     <p><button class="main" id="pv-guardar">Guardar punto de venta</button> <span id="pv-msg" class="mut"></span></p>
     </details>
 
+    <div id="conector"></div>
+
     <div class="emergencia">
       <strong>Zona de emergencia</strong>
       <p class="mut">Si perdiste el teléfono o creés que alguien entró, cortá todo con un código de emergencia: bloquea la facturación, cierra todas las sesiones, quita Google Authenticator y las llaves de Face ID, y apaga la clave de ARCA. No se deshace desde la página.</p>
@@ -758,6 +760,7 @@ function resumenNodos(d) {
   if (d.por_cliente.length > 1) nodos.push(el('div', { class:'bloque-t', style:'margin-top:14px' }, 'Total por cliente'));
   if (d.por_cliente.length > 1) for (const f of d.por_cliente) nodos.push(el('div', { class:'item' }, el('span', {}, f.cliente, el('span', { class:'mut' }, ` · ${f.cantidad}`)), el('span', { class:'num' }, money(f.total))));
   if (!d.por_cliente.length) nodos.push(el('div', { class:'mut' }, 'No hay facturas en ese período.'));
+  else nodos.push(el('p', {}, el('a', { href:`/api/resumen.csv?desde=${d.desde}&hasta=${d.hasta}`, download:'' }, 'Descargar CSV'), el('span', { class:'mut' }, ' · todo el período, para tu contador')));
   return nodos;
 }
 
@@ -878,6 +881,7 @@ async function cargarAgenda() {
     hoy.replaceChildren(...a.vencidas.map(v => el('div', { class:'aviso amarillo', style:'font-weight:500' },
       el('div', { style:'font-weight:700' }, `📅 Te toca facturar: ${v.cliente} · ${pesos(v.importe)}`),
       el('div', { class:'mut' }, `${v.detalle ? v.detalle + ' · ' : ''}${v.frecuencia_texto} · ${cuando(v)} (${fecha(v.proxima)})`),
+      ajusteNodo(v),
       el('div', { class:'row', style:'margin-top:8px' },
         el('button', { class:'ok', type:'button', onclick:() => prepararAgenda(v) }, 'Preparar factura'),
         el('button', { type:'button', onclick:() => accionAgenda('/api/agenda/posponer', { id:v.id, dias:1 }) }, 'Mañana'),
@@ -888,6 +892,16 @@ async function cargarAgenda() {
 }
 let AG_VISTA = 'lista';   // 'lista' = vencimientos programados · 'form' = crear o editar uno
 function verAgenda(vista) { AG_VISTA = vista; if (vista === 'lista') EDITANDO = null; cargarAgenda(); }
+const mesTexto = (m) => m.slice(5) + '/' + m.slice(0, 4);
+function ajusteNodo(v) {
+  const a = v.ajuste;
+  if (!a) return v.ajuste_meses ? el('div', { class:'mut' }, `Se ajusta por IPC cada ${v.ajuste_meses} mes${v.ajuste_meses === 1 ? '' : 'es'} · precio desde ${mesTexto(v.precio_desde)}`)
+    : v.ajuste_meses === null && v.inmobiliario ? el('div', { class:'mut' }, 'Sin definir cada cuánto se ajusta: tocá «Editar».') : '';
+  if (a.error) return el('div', { class:'aviso amarillo' }, `Toca actualizar el precio. ${a.error}`);
+  return el('div', { class:'aviso amarillo', style:'font-weight:500' },
+    el('div', {}, `Toca actualizar: ${pesos(a.actual)} → ${pesos(a.nuevo)} (IPC ${a.porcentaje.replace('.', ',')}%, ${mesTexto(a.desde_mes)} a ${mesTexto(a.hasta_mes)})`),
+    el('button', { class:'ok', type:'button', style:'margin-top:6px', onclick:() => { if (confirm(`¿Cambiar el precio a ${pesos(a.nuevo)}?`)) accionAgenda('/api/agenda/aplicar-ipc', { id:v.id, nuevo:a.nuevo }); } }, 'Aplicar nuevo precio'));
+}
 function itemAgenda(v) {
   const estado = { vencida:'rojo', proxima:'amarillo', futura:'verde', terminada:'gris' }[v.estado];
   return el('div', { class:'item item-ag' },
@@ -895,6 +909,7 @@ function itemAgenda(v) {
     el('div', {}, v.cliente_bloqueado ? el('span', { class:'etiqueta-bloq', title:'No se le propone facturar hasta que lo desbloquees en Clientes' }, 'cliente bloqueado') : '',
       el('div', { class:'mut' }, `${v.frecuencia_texto}${v.detalle ? ' · ' + v.detalle : ''}${v.punto_venta ? ' · PV ' + v.punto_venta : ''}`),
       el('div', { class:'mut' }, v.estado === 'terminada' ? 'Terminada' + (v.ultima ? ` · última factura ${fecha(v.ultima)}` : '') : `Próximo: ${fecha(v.proxima)} · ${cuando(v)}` + (v.ultima ? ` · última ${fecha(v.ultima)}` : ''))),
+    ajusteNodo(v),
     el('div', { class:'row' },
       el('button', { type:'button', onclick:() => editarAgenda(v) }, 'Editar'),
       el('button', { type:'button', onclick:() => { if (confirm('¿Borrar este vencimiento?')) accionAgenda('/api/agenda/borrar', { id:v.id }); } }, 'Borrar')));
@@ -907,10 +922,19 @@ async function formularioAgenda(a) {
   const frec = el('select', {}, ...a.frecuencias.map(f => el('option', { value:f.clave }, f.nombre)));
   const prox = el('input', { type:'date' }); prox.value = a.hoy;
   const msg = el('span', { class:'mut' });
-  if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = EDITANDO.importe; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
+  const aju = el('select', {}, el('option', { value:'' }, 'Sin definir'), el('option', { value:'0' }, 'No ajustar'),
+    ...[1, 2, 3, 4, 6, 12].map(n => el('option', { value:String(n) }, n === 1 ? 'Todos los meses' : `Cada ${n} meses`)));
+  const pdesde = el('input', { type:'month', max:a.hoy.slice(0, 7) }); pdesde.value = EDITANDO ? EDITANDO.precio_desde : '';
+  if (EDITANDO && EDITANDO.ajuste_meses !== null) {
+    if (![...aju.options].some(o => o.value === String(EDITANDO.ajuste_meses))) aju.append(el('option', { value:String(EDITANDO.ajuste_meses) }, `Cada ${EDITANDO.ajuste_meses} meses`));
+    aju.value = String(EDITANDO.ajuste_meses);
+  }
+  // en la caja va con coma decimal: al guardar se sacan los puntos de miles
+  const importeInicial = EDITANDO ? String(Number(EDITANDO.importe)).replace('.', ',') : '';
+  if (EDITANDO) { cli.value = String(EDITANDO.cliente_id); imp.value = importeInicial; det.value = EDITANDO.detalle; srv.value = EDITANDO.punto_venta ? String(EDITANDO.punto_venta) : ''; frec.value = EDITANDO.frecuencia; prox.value = EDITANDO.proxima; }
   const guardar = el('button', { class:'main', type:'button', onclick:async () => {
     msg.className = 'mut'; msg.textContent = '';
-    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value }); verAgenda('lista'); }
+    try { await api('/api/agenda/guardar', { id:EDITANDO ? EDITANDO.id : null, cliente_id:cli.value, importe:imp.value.replace(/\./g, '').replace(',', '.'), detalle:det.value, punto_venta:srv.value || null, frecuencia:frec.value, proxima:prox.value, ajuste_meses:aju.value, precio_desde:EDITANDO && imp.value !== importeInicial && pdesde.value === EDITANDO.precio_desde ? '' : pdesde.value }); verAgenda('lista'); }
     catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, EDITANDO ? 'Guardar cambios' : 'Agregar a la agenda');
   return el('div', { class:'form-ag' },
     el('strong', {}, EDITANDO ? `Editar vencimiento de ${EDITANDO.cliente}` : 'Nuevo vencimiento'),
@@ -919,6 +943,8 @@ async function formularioAgenda(a) {
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Importe'), imp), el('div', {}, el('label', {}, 'Servicio'), srv)),
     el('label', {}, 'Detalle (opcional)'), det,
     el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Se repite'), frec), el('div', {}, el('label', {}, 'Primer vencimiento'), prox)),
+    el('div', { class:'grid' }, el('div', {}, el('label', {}, 'Ajuste por IPC'), aju), el('div', {}, el('label', {}, 'Precio vigente desde'), pdesde)),
+    el('p', { class:'mut' }, 'Para alquileres y servicios inmobiliarios: cuando pasan esos meses te propongo el valor nuevo con el IPC acumulado. Si dejás el mes vacío, cuenta desde hoy.'),
     el('p', {}, guardar, ' ', el('button', { type:'button', onclick:() => verAgenda('lista') }, 'Cancelar'), ' ', msg));
 }
 async function pintarAgenda(a) {
@@ -1009,6 +1035,19 @@ async function cargarLimites() {
   } catch (e) { box.replaceChildren(el('div', { class:'err' }, e.message)); }
 }
 
+// ---------- conector de solo lectura con Claude ----------
+async function cargarConector(datos) {
+  try {
+    const c = datos || await api('/api/conector');
+    if (!c.disponible) return $('conector').replaceChildren();
+    $('conector').replaceChildren(el('hr', { style:'border:0;border-top:1px solid var(--line);margin:14px 0' }), el('strong', {}, 'Conectar con Claude (Duet)'),
+      el('p', { class:'mut' }, `Solo lectura: Claude ve facturas, clientes, importes, agenda y topes, pero no puede emitir ni cambiar nada. En Claude, agregá un conector personalizado con esta dirección: ${c.url}`),
+      el('p', { class:'mut' }, c.ventana_abierta ? 'Conexión permitida durante 10 minutos: agregalo ahora en Claude.' : c.conectado ? '✓ Hay un conector autorizado.' : 'No hay nada conectado.'),
+      el('p', { class:'row' }, el('button', { type:'button', onclick:async () => cargarConector(await api('/api/conector/abrir', {})) }, 'Permitir conexión'),
+        el('button', { type:'button', onclick:async () => cargarConector(await api('/api/conector/revocar', {})) }, 'Desconectar todo')));
+  } catch (e) { $('conector').replaceChildren(el('div', { class:'err' }, e.message)); }
+}
+
 // ---------- avisos: lo que Clarita te dice por su cuenta ----------
 const DESTINOS = { agenda:['agenda', 'Ver agenda'], limites:['limites', 'Ver límites'], ficha:['ficha', 'Ir a Mi ficha'], resumen:['resumen', 'Ver resumen'] };
 function irA(tab) { document.querySelector(`.tabs [data-t=${tab}]`).click(); }
@@ -1045,7 +1084,7 @@ function pintarBandeja() {
   $('t-avisos').replaceChildren(
     el('div', { class:'row', style:'align-items:center; justify-content:space-between; margin-bottom:6px' }, el('strong', {}, 'Avisos de Clarita'),
       sin ? el('button', { type:'button', onclick:() => leerAviso(null) }, 'Marcar todos como leídos') : ''),
-    el('p', { class:'mut' }, 'Lo que Clarita encuentra por su cuenta: vencimientos de la agenda, topes del Monotributo, recategorizaciones y la cuota. Nunca emite nada sola.'),
+    el('p', { class:'mut' }, 'Lo que Clarita encuentra por su cuenta: precios a actualizar, clientes sin facturar, topes, vencimientos y fallas. Nunca emite ni cambia nada sola.'),
     ...(lista.length ? lista.map(a => el('div', { class:'msg' + (a.leido ? ' leido' : '') }, el('span', { class:'punto' }),
       el('div', { style:'min-width:0; flex:1' }, el('b', {}, a.titulo), el('div', { class:'mut' }, a.texto),
         el('div', { class:'row', style:'margin-top:8px; align-items:center' },
@@ -1217,6 +1256,7 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'resumen') { cargarClientes(); $('r-ver').click(); }   // la lista del buscador al día y las facturas ya a la vista
   if (b.dataset.t === 'agenda') cargarAgenda();
   if (b.dataset.t === 'ficha') fichaLimites();
+  if (b.dataset.t === 'ficha') cargarConector();
   if (b.dataset.t === 'ficha') { cargarEmergencia(); api('/api/ficha').then(pintarFicha).catch(e => { $('fi-msg').className = 'err'; $('fi-msg').textContent = e.message; }); }
 });
 // ---------- acceso con passkeys (solo en la versión publicada) ----------
