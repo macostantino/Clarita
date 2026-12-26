@@ -22,7 +22,15 @@ MESES = {
 }
 MULT = {"mil": 1_000, "k": 1_000, "lucas": 1_000, "luca": 1_000, "palo": 1_000_000, "palos": 1_000_000,
         "millon": 1_000_000, "millones": 1_000_000}
-_MONTO = re.compile(r"\$?\s*(\d[\d.,]*)\s*(mil|k|lucas?|palos?|millon(?:es)?)?\b")
+# El monto con todo lo que lo acompaña («por $ 50 mil pesos»), así la moneda no se confunde con el nombre del cliente.
+_MONTO = re.compile(
+    r"(?:\b(?:por|de)\s+)?"
+    r"(?P<antes>(?:\$|\bars\b|\bu\$s|\bus\$|\busd\b)\s*\$?\s*)?"
+    r"(?P<numero>\d[\d.,]*)"
+    r"(?:\s*(?P<mult>mil|k|lucas?|palos?|millon(?:es)?)\b)?"
+    r"(?:\s*(?:de\s+)?(?P<moneda>pesos?(?:\s+argentinos)?|mangos|ars|dolar(?:es)?|usd|u\$s)\b)?"
+)
+_DOLARES = ("u$s", "us$", "usd", "dolar")
 
 
 @dataclass
@@ -38,6 +46,11 @@ class Accion:
 def _norm(t: str) -> str:
     t = unicodedata.normalize("NFKD", t.lower())
     return "".join(c for c in t if not unicodedata.combining(c)).strip()
+
+
+def _alineado(texto: str) -> str:
+    """Como _norm pero carácter por carácter: cada posición corresponde a la misma del texto original."""
+    return "".join(unicodedata.normalize("NFKD", c.lower())[:1] or c for c in texto)
 
 
 def _numero(texto: str, mult: str | None) -> Decimal:
@@ -92,23 +105,31 @@ def interpretar(frase: str, hoy: date | None = None) -> Accion:
         return Accion("resumen", cliente=c.group(1).strip() if c else None, desde=desde, hasta=hasta)
 
     if re.search(r"\b(factur\w*|emit\w*|hac\w* una factura)\b", t):
+        orig = unicodedata.normalize("NFC", frase).strip()
+        t = _alineado(orig)
         montos = list(_MONTO.finditer(t))
         if not montos:
             raise ValueError("No encontré el monto. Ejemplo: facturale 50.000 a pedro.")
-        m = montos[0]
-        monto = _numero(m.group(1), m.group(2))
+        # si hay varios números («por 2 visitas 50.000 pesos»), manda el que dice la moneda o «mil», «lucas»…
+        m = next((x for x in montos if x["antes"] or x["moneda"] or x["mult"]), montos[0])
+        moneda = f"{m['antes'] or ''} {m['moneda'] or ''}"
+        if any(d in moneda for d in _DOLARES):
+            raise ValueError("Por ahora solo facturo en pesos. Decime el monto en pesos.")
+        monto = _numero(m["numero"], m["mult"])
         if monto <= 0:
             raise ValueError("El monto tiene que ser mayor a cero.")
-        resto = (t[: m.start()] + " " + t[m.end():]).strip()
+        # se saca el monto de la frase normalizada y de la original, para que no quede en el nombre ni en el detalle
+        resto, orig = (re.sub(r"\s+por favor\b", "", x[: m.start()] + " " + x[m.end():], flags=re.IGNORECASE).strip()
+                       for x in (t, orig))
         c = re.search(r"\b(?:a|al|para)\s+(.+?)(?:\s+(?:por|en concepto de|detalle:?)\s+(.+))?$", resto)   # «al flaco» = a + el
         if not c or not c.group(1).strip():
             raise ValueError("No encontré a quién facturarle. Ejemplo: facturale 50.000 a pedro.")
         detalle = None
         if c.group(2):
             # el detalle se toma de la frase original para conservar mayúsculas y acentos
-            orig = re.search(r"(?:por|en concepto de|detalle:?)\s+(.+)$", frase, re.IGNORECASE)
-            detalle = (orig.group(1) if orig else c.group(2)).strip()
-        cliente = re.sub(r"(\s+(?:de|del|por|con|el|la|un|una))+$", "", c.group(1).strip())
+            d = re.search(r"(?:\bpor|\ben concepto de|\bdetalle:?)\s+(.+)$", orig, re.IGNORECASE)
+            detalle = " ".join((d.group(1) if d else c.group(2)).split())
+        cliente = re.sub(r"(\s+(?:de|del|por|con|el|la|un|una))+$", "", " ".join(c.group(1).split()).strip(" ,.;:"))
         cliente = re.sub(r"^(?:el|la|los|las)\s+", "", cliente)   # «a la bruja» busca «bruja»
         return Accion("facturar", cliente=cliente, monto=monto, detalle=detalle)
 

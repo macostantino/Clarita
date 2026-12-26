@@ -342,6 +342,13 @@ def test_resumen(entorno):
         ("facturale 50 mil a pedro", "pedro", "50000", None),
         ("hacele una factura a ana lopez de 1,5 millones", "ana lopez", "1500000", None),
         ("emití 80000 para juan perez", "juan perez", "80000", None),
+        ("facturale a cabey 50.000 pesos por asistencia remota", "cabey", "50000", "asistencia remota"),
+        ("facturale 50 mil pesos a cabey", "cabey", "50000", None),
+        ("facturale a cabey $ 50.000 pesos, por favor", "cabey", "50000", None),
+        ("facturale a cabey por 50.000 pesos por Asistencia técnica", "cabey", "50000", "Asistencia técnica"),
+        ("facturale a cabey por asistencia remota 50.000 pesos", "cabey", "50000", "asistencia remota"),
+        ("facturale a cabey por 2 visitas $50.000", "cabey", "50000", "2 visitas"),
+        ("facturale 2 millones de pesos a cabey", "cabey", "2000000", None),
     ],
 )
 def test_interprete_facturar(frase, cliente, monto, detalle):
@@ -368,7 +375,7 @@ def test_interprete_resumen(frase, cliente, desde, hasta):
     assert (a.tipo, a.cliente, a.desde, a.hasta) == ("resumen", cliente, desde, hasta)
 
 
-@pytest.mark.parametrize("frase", ["", "hola", "facturale a pedro", "facturale 5000", "facturale 0 a pedro"])
+@pytest.mark.parametrize("frase", ["", "hola", "facturale a pedro", "facturale 5000", "facturale 0 a pedro", "facturale 100 dólares a pedro", "facturale usd 100 a pedro"])
 def test_interprete_no_adivina(frase):
     from clarita.interprete import interpretar
 
